@@ -120,12 +120,17 @@ fn is_keyboard(event: &WindowEvent) -> bool {
     matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) | WindowEvent::ModifiersChanged(_))
 }
 
-/// Which window gets an event sent to `id`. The window following a drag
-/// becomes key on macOS, but the drag runs in its source window: keys
-/// (Escape cancels) go there.
-fn input_window(drag: Option<DragSession>, id: WindowId, keyboard: bool) -> WindowId {
+fn left_release(event: &WindowEvent) -> bool {
+    matches!(event, WindowEvent::MouseInput {
+        state: winit::event::ElementState::Released, button: winit::event::MouseButton::Left, ..
+    })
+}
+
+/// The follower can become key, but the source still owns the drag.
+/// Route Escape and the end of the gesture back there.
+fn input_window(drag: Option<DragSession>, id: WindowId, drag_input: bool) -> WindowId {
     match drag {
-        Some(d) if keyboard && d.moving == id => d.source,
+        Some(d) if drag_input && d.moving == id => d.source,
         _ => id,
     }
 }
@@ -324,6 +329,32 @@ impl App {
         }
     }
 
+    /// The preview and the final drop use the same window order and slot.
+    fn dock_slot(&self, moving: WindowId, global: PhysicalPosition<f64>) -> Option<(WindowId, usize)> {
+        let strips: Vec<_> = self
+            .focus_order
+            .iter()
+            .filter(|&&id| id != moving)
+            .filter_map(|id| self.windows.get(id))
+            .filter_map(TermWindow::strip_geometry)
+            .collect();
+        let (target, x) = drop_target(global, &strips)?;
+        Some((target, self.windows.get(&target)?.drop_index_at(x)))
+    }
+
+    fn preview_drop(&mut self) {
+        let preview = self.windows.iter().find_map(|(&id, window)| {
+            let global = window.detached_pointer()?;
+            let moving = self.drag.map_or(id, |d| d.moving);
+            let (target, index) = self.dock_slot(moving, global)?;
+            Some((moving, target, index))
+        });
+        for (&id, window) in &mut self.windows {
+            let slot = preview.and_then(|(_, target, index)| (target == id).then_some(index));
+            window.preview_drop(slot, preview.is_some_and(|(moving, _, _)| moving == id));
+        }
+    }
+
     /// A dragged tab was released at `global`: merge the moving window's
     /// tab into the top-most other window whose strip is there.
     /// `pane`: the dragged tab (`None`: the window's only tab, moving itself).
@@ -334,22 +365,14 @@ impl App {
         pane: Option<PaneId>,
         global: PhysicalPosition<f64>,
     ) {
-        let strips: Vec<_> = self
-            .focus_order
-            .iter()
-            .filter(|&&id| id != moving)
-            .filter_map(|id| self.windows.get(id))
-            .filter_map(TermWindow::strip_geometry)
-            .collect();
-        let Some((target, x)) = drop_target(global, &strips) else { return };
+        let Some((target, index)) = self.dock_slot(moving, global) else { return };
         let Some(window) = self.windows.get_mut(&moving) else { return };
         let taken = match pane {
             Some(id) => window.take_pane(id, &self.ctx),
-            None => window.take_active_tab(&self.ctx),
+            None => window.take_only_tab(&self.ctx),
         };
         let Some(pane) = taken else { return };
         if let Some(window) = self.windows.get_mut(&target) {
-            let index = window.drop_index_at(x);
             window.insert_tab(index, pane, &self.ctx);
             window.focus();
         }
@@ -645,8 +668,8 @@ impl App {
                 },
             },
             WindowOutcome::MoveDragged { to } => {
-                if let Some(window) = self.drag.and_then(|d| self.windows.get(&d.moving)) {
-                    window.set_outer_position(to);
+                if let Some(window) = self.drag.and_then(|d| self.windows.get_mut(&d.moving)) {
+                    window.move_dragged(to);
                 }
             },
             WindowOutcome::DropDragged { global } => {
@@ -801,7 +824,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.focus_order.retain(|&w| w != id);
             self.focus_order.insert(0, id);
         }
-        let id = input_window(self.drag, id, is_keyboard(&event));
+        let id = input_window(self.drag, id, is_keyboard(&event) || left_release(&event));
+        #[cfg(target_os = "macos")]
+        if left_release(&event)
+            && let Some(outcome) = self.windows.get_mut(&id).and_then(TermWindow::final_drag_motion) {
+                self.apply(event_loop, id, outcome);
+            }
         let Some(window) = self.windows.get_mut(&id) else { return };
         let outcome = window.handle(event, &mut self.ctx);
         self.apply(event_loop, id, outcome);
@@ -832,6 +860,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.preview_drop();
         let now = Instant::now();
         for window in self.windows.values_mut() {
             window.run_due(now, &self.ctx);
@@ -915,6 +944,18 @@ mod tests {
         assert_eq!(input_window(session(), wid(2), false), wid(2));
         assert_eq!(input_window(session(), wid(3), true), wid(3));
         assert_eq!(input_window(None, wid(2), true), wid(2));
+    }
+
+    #[test]
+    fn a_follower_returns_only_the_left_release_to_the_drag_source() {
+        use winit::event::{DeviceId, ElementState, MouseButton};
+        let route = |state, button| {
+            let event = WindowEvent::MouseInput { device_id: DeviceId::dummy(), state, button };
+            input_window(session(), wid(2), is_keyboard(&event) || left_release(&event))
+        };
+        assert_eq!(route(ElementState::Released, MouseButton::Left), wid(1));
+        assert_eq!(route(ElementState::Pressed, MouseButton::Left), wid(2));
+        assert_eq!(route(ElementState::Released, MouseButton::Right), wid(2));
     }
 
     #[test]

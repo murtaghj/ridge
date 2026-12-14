@@ -504,10 +504,32 @@ pub fn drop_index(layout: &StripLayout, x: f32) -> usize {
     layout.tabs.iter().filter(|t| t.rect.centre().0 < x).count().clamp(layout.visible.start, layout.visible.end)
 }
 
+/// Insertion marker at the same slot used on release. Skip folded tabs.
+pub fn drop_marker(layout: &StripLayout, index: usize) -> Option<f32> {
+    let mut end = None;
+    for (i, tab) in layout.tabs.iter().enumerate().filter(|(_, tab)| tab.rect.w > 0.0) {
+        if i >= index { return Some(tab.rect.x); }
+        end = Some(tab.rect.right());
+    }
+    end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use Platform::*;
+
+    #[test]
+    fn dock_marker_matches_the_slot_even_at_the_end_of_a_scrolled_strip() {
+        for n in [3, 36] {
+            let l = layout_strip(800.0, n, n - 1, None, MacOs, Default::default());
+            for i in l.visible.clone() {
+                let tab = l.tabs[i].rect;
+                assert_eq!(drop_marker(&l, drop_index(&l, tab.x + 1.0)), Some(tab.x));
+            }
+            assert_eq!(drop_marker(&l, drop_index(&l, 900.0)), Some(l.tabs[n - 1].rect.right()));
+        }
+    }
 
     #[test]
     fn folded_tabs_take_no_room_and_cannot_be_hit() {

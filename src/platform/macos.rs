@@ -179,6 +179,37 @@ pub fn own_window_dragging(window: &Window) {
     }
 }
 
+/// Winit can omit the final cursor move when the button comes up
+/// outside the source view. Read that release in the source's coordinates,
+/// even if the new window has become key in the meantime.
+pub fn drag_release_point(window: &Window) -> Option<(f64, f64)> {
+    let mtm = MainThreadMarker::new()?;
+    let event = NSApplication::sharedApplication(mtm).currentEvent()?;
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
+    // SAFETY: AppKit is on the main thread. The live winit window owns
+    // its flipped content view. Only mouse events have this location.
+    unsafe {
+        if event.r#type() != objc2_app_kit::NSEventType::LeftMouseUp { return None; }
+        let view: &NSView = handle.ns_view.cast().as_ref();
+        let screen = event.window(mtm)?.convertPointToScreen(event.locationInWindow());
+        let local = view.convertPoint_fromView(view.window()?.convertPointFromScreen(screen), None);
+        let scale = window.scale_factor();
+        Some((local.x * scale, local.y * scale))
+    }
+}
+
+/// Reveal the destination strip and its insertion mark under the moving window.
+pub fn show_drop_target(window: &Window, over_target: bool) {
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    // SAFETY: winit owns this view and we update the window on the main thread.
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    if let Some(ns_window) = view.window() {
+        unsafe { ns_window.setAlphaValue(if over_target { 0.38 } else { 1.0 }) };
+    }
+}
+
 // ---- working spinners ----
 
 /// Opaque Core Graphics types, so messages carrying them encode correctly.

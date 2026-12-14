@@ -18,7 +18,7 @@ pub enum DragState {
     /// `grab_dx`: the pointer's distance from the tab's left edge.
     Pressed { tab: usize, at: (f32, f32), grab_dx: f32 },
     /// `x`: the pointer.
-    Reordering { tab: usize, x: f32, grab_dx: f32 },
+    Reordering { tab: usize, x: f32, grab: (f32, f32) },
     /// `grab`: where in the strip the pointer held the tab (x from the
     /// tab's left edge, y from the top). `pinned`: the tab can't come home
     /// (its window is the one moving).
@@ -69,28 +69,27 @@ impl DragMachine {
             DragState::Pressed { tab, at, grab_dx } => {
                 if (x - at.0).hypot(y - at.1) < DRAG_THRESHOLD {
                     DragEffect::None
-                } else if inside {
-                    self.state = DragState::Reordering { tab, x, grab_dx };
+                } else if inside && layout.tabs.len() > 1 {
+                    // There's nothing to reorder in a one-tab window.
+                    self.state = DragState::Reordering { tab, x, grab: (grab_dx, at.1) };
                     DragEffect::None
                 } else {
                     self.state = DragState::Detached { tab, grab: (grab_dx, at.1), pinned: false };
                     DragEffect::Detach { tab }
                 }
             },
-            DragState::Reordering { tab, grab_dx, .. } => {
+            DragState::Reordering { tab, grab, .. } => {
                 if inside {
-                    self.state = DragState::Reordering { tab, x, grab_dx };
+                    self.state = DragState::Reordering { tab, x, grab };
                     DragEffect::None
                 } else {
-                    // The tab's vertical middle stands in for where it was held.
-                    let grab = (grab_dx, StripMetrics::HEIGHT - StripMetrics::TAB_H / 2.0);
                     self.state = DragState::Detached { tab, grab, pinned: false };
                     DragEffect::Detach { tab }
                 }
             },
             DragState::Detached { tab, grab, pinned } => {
                 if inside && !pinned {
-                    self.state = DragState::Reordering { tab, x, grab_dx: grab.0 };
+                    self.state = DragState::Reordering { tab, x, grab };
                     DragEffect::Reattach { tab }
                 } else {
                     DragEffect::None
@@ -104,8 +103,8 @@ impl DragMachine {
         match state {
             DragState::Idle => DragEffect::None,
             DragState::Pressed { tab, .. } => DragEffect::Click(tab),
-            DragState::Reordering { tab, grab_dx, .. } => {
-                DragEffect::Reorder { from: tab, to: reorder_index(layout, tab, x - grab_dx) }
+            DragState::Reordering { tab, grab, .. } => {
+                DragEffect::Reorder { from: tab, to: reorder_index(layout, tab, x - grab.0) }
             },
             DragState::Detached { tab, grab, pinned } => {
                 if in_band(x, y, layout) && !pinned {
@@ -198,12 +197,17 @@ pub fn drop_target(
     global: PhysicalPosition<f64>,
     strips: &[(WindowId, PhysicalPosition<i32>, PhysicalSize<u32>, f32)],
 ) -> Option<(WindowId, f32)> {
-    strips.iter().find_map(|&(id, origin, size, scale)| {
-        let scale = scale as f64;
-        let x = (global.x - origin.x as f64) / scale;
-        let y = (global.y - origin.y as f64) / scale;
-        let inside = (0.0..size.width as f64 / scale).contains(&x) && (0.0..StripMetrics::HEIGHT as f64).contains(&y);
-        inside.then_some((id, x as f32))
+    // Prefer a real strip under the pointer before checking the extra
+    // vertical margin that allows for a small miss on release.
+    [0.0, 10.0].into_iter().find_map(|margin| {
+        strips.iter().find_map(|&(id, origin, size, scale)| {
+            let scale = scale as f64;
+            let x = (global.x - origin.x as f64) / scale;
+            let y = (global.y - origin.y as f64) / scale;
+            let inside = (0.0..size.width as f64 / scale).contains(&x)
+                && (-margin..StripMetrics::HEIGHT as f64 + margin).contains(&y);
+            inside.then_some((id, x as f32))
+        })
     })
 }
 
@@ -350,6 +354,43 @@ mod tests {
         assert_eq!(display_order(4, 0, 2), vec![1, 2, 0, 3]);
         assert_eq!(display_order(4, 3, 1), vec![0, 3, 1, 2]);
         assert_eq!(display_order(3, 1, 1), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_lone_tab_can_drag_straight_across_to_an_aligned_window() {
+        let l = layout_strip(1200.0, 1, 0, None, Platform::MacOs, Default::default());
+        let mut m = pressed(&l, 0);
+        let (x, y) = centre(&l, 0);
+        assert_eq!(m.motion(x + 1.0, y, &l), DragEffect::None);
+        assert_eq!(m.motion(x + 10.0, y, &l), DragEffect::Detach { tab: 0 });
+        m.pin();
+        assert_eq!(m.release(x + 100.0, y, &l), DragEffect::Drop { tab: 0, at: (x + 100.0, y) });
+    }
+
+    #[test]
+    fn a_slow_tear_off_keeps_the_original_vertical_grab() {
+        let l = layout();
+        let mut m = DragMachine::default();
+        let left = l.tabs[1].rect.x;
+        m.press(1, left + 25.0, 14.0, left);
+        for _ in 0..2 {
+            m.motion(left + 35.0, 32.0, &l);
+            m.motion(left + 45.0, OUT_Y, &l);
+            assert_eq!(m.state(), DragState::Detached { tab: 1, grab: (25.0, 14.0), pinned: false });
+            m.motion(left + 45.0, 24.0, &l);
+        }
+    }
+
+    #[test]
+    fn near_misses_can_dock_but_an_exact_strip_hit_wins() {
+        let (a, b) = (WindowId::from(1), WindowId::from(2));
+        let size = PhysicalSize::new(1600, 1000);
+        let strips = [(a, PhysicalPosition::new(0, 0), size, 2.0),
+                      (b, PhysicalPosition::new(0, 84), size, 2.0)];
+        let p = PhysicalPosition::new(310.0, 102.0);
+        assert_eq!(drop_target(p, &strips[..1]), Some((a, 155.0)));
+        assert_eq!(drop_target(p, &strips), Some((b, 155.0)));
+        assert_eq!(drop_target(PhysicalPosition::new(310.0, 138.0), &strips[..1]), None);
     }
 
     #[test]

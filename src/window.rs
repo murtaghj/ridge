@@ -225,8 +225,9 @@ enum Detaching {
     /// `home` here. `grab`: where it was held (logical, in the strip).
     Following { home: usize, grab: (f32, f32) },
     /// The only tab: this window follows the pointer. `origin` is restored
-    /// on Escape; `grab` is the pointer in the window (physical px).
-    MovingSelf { origin: PhysicalPosition<i32>, grab: (f64, f64) },
+    /// on Escape. Keep the last screen point across window moves so a
+    /// release with no further motion doesn't count the same delta twice.
+    MovingSelf { origin: PhysicalPosition<i32>, grab: (f32, f32), global: PhysicalPosition<f64> },
     /// Wayland: a new window at release.
     OnRelease,
     /// Wayland, only tab: nothing happens.
@@ -306,6 +307,10 @@ pub struct TermWindow {
     closed: crate::tabs::Closed<(Option<PathBuf>, Option<String>)>,
     drag: DragMachine,
     detach: Detaching,
+    /// Latest position requested by a drag in this event batch.
+    drag_position: Option<PhysicalPosition<i32>>,
+    drop_slot: Option<usize>,
+    over_target: bool,
     /// The key that answered the card: its release isn't sent to the shell.
     swallow_release: Option<winit::keyboard::PhysicalKey>,
     shown: bool,
@@ -456,6 +461,9 @@ impl TermWindow {
             closed: Default::default(),
             drag: DragMachine::default(),
             detach: Detaching::No,
+            drag_position: at,
+            drop_slot: None,
+            over_target: false,
             swallow_release: None,
             shown: false,
             occluded: false,
@@ -544,16 +552,23 @@ impl TermWindow {
         self.window.request_redraw();
     }
 
-    /// Remove the active tab, to move it to another window.
-    pub fn take_active_tab(&mut self, app: &AppCtx) -> Option<Pane> {
-        if self.tabs.is_empty() {
-            return None;
-        }
-        self.take_tab(self.tabs.active(), app)
+    /// Only a single-tab window moves itself. A tab opened mid-gesture
+    /// must never be carried along in place of the one we grabbed.
+    pub fn take_only_tab(&mut self, app: &AppCtx) -> Option<Pane> {
+        if self.tabs.len() != 1 { return None; }
+        self.take_tab(0, app)
     }
 
-    pub fn set_outer_position(&self, to: PhysicalPosition<i32>) {
-        self.window.set_outer_position(to);
+    pub fn move_dragged(&mut self, to: PhysicalPosition<i32>) {
+        self.drag_position = Some(to);
+    }
+
+    // Queued pointer events share the old window origin. Move just once
+    // after the batch, and after AppKit positions a new window on show.
+    fn apply_drag_position(&mut self) {
+        if self.shown && let Some(to) = self.drag_position.take() {
+            self.window.set_outer_position(to);
+        }
     }
 
     pub fn focus(&self) {
@@ -567,8 +582,29 @@ impl TermWindow {
     /// For [`crate::chrome::drag::drop_target`]: the window, where its
     /// content starts on screen, its size and scale. `None` on Wayland.
     pub fn strip_geometry(&self) -> Option<(WindowId, PhysicalPosition<i32>, PhysicalSize<u32>, f32)> {
+        if self.window.is_minimized() == Some(true) || self.tabs.is_empty() { return None; }
         let origin = self.window.inner_position().ok()?;
         Some((self.id(), origin, self.window.inner_size(), self.scale))
+    }
+
+    pub fn detached_pointer(&self) -> Option<PhysicalPosition<f64>> {
+        match self.detach {
+            Detaching::MovingSelf { global, .. } => Some(global),
+            Detaching::Following { .. } => self.global_pointer(),
+            _ => None,
+        }
+    }
+
+    pub fn preview_drop(&mut self, slot: Option<usize>, over_target: bool) {
+        if self.drop_slot != slot {
+            self.drop_slot = slot;
+            self.window.request_redraw();
+        }
+        if self.over_target != over_target {
+            self.over_target = over_target;
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::show_drop_target(&self.window, over_target);
+        }
     }
 
     /// Where a tab dropped with its pointer at `x` (logical) goes.
@@ -606,6 +642,7 @@ impl TermWindow {
 
     /// Run title re-checks that are due.
     pub fn run_due(&mut self, now: Instant, app: &AppCtx) {
+        self.apply_drag_position();
         self.offer_requested_tab();
         let due: Vec<PaneId> = self.title_due.iter().filter(|&(_, &t)| t <= now).map(|(&id, _)| id).collect();
         for id in due {
@@ -2552,7 +2589,7 @@ impl TermWindow {
         // While reordering, the other tabs make room where the dragged one
         // would land, and it's drawn at the pointer.
         let (order, dragging) = match self.drag.state() {
-            DragState::Reordering { tab, x, grab_dx } if tab < n => {
+            DragState::Reordering { tab, x, grab: (grab_dx, _) } if tab < n => {
                 let to = reorder_index(&self.strip_layout(), tab, x - grab_dx);
                 (display_order(n, tab, to), Some((to, x - grab_dx)))
             },
@@ -2604,6 +2641,14 @@ impl TermWindow {
         let mut chrome = Frame::default();
         let mut lifted = Frame::default();
         let spinner_slots = draw_strip_layers(&view, &layout, self.scale, &mut self.cache, &mut self.title_widths, &mut chrome, &mut lifted);
+        if let Some(x) = self.drop_slot.and_then(|i| crate::chrome::strip::drop_marker(&layout, i)) {
+            use crate::render::cells::{RectInstance, RectShape};
+            let s = self.scale;
+            lifted.rects.push(RectInstance::shaped(
+                (x - 1.5) * s, 11.0 * s, 3.0 * s, 31.0 * s,
+                crate::chrome::draw::palette::working(), RectShape::RoundedAll, 1.5 * s,
+            ));
+        }
         // The strip first, a dragged tab over it, the terminal, then the card over all.
         // The needs-you list's panel, then its cards cut to the list.
         let (mut list, mut cards) = (Frame::default(), Frame::default());
@@ -2689,6 +2734,7 @@ impl TermWindow {
             // Windows start hidden so they never flash white.
             self.window.set_visible(true);
             self.shown = true;
+            self.apply_drag_position();
             if !app.launched {
                 app.launched = true;
                 if let Some(t) = LAUNCHED_AT.get() {
@@ -3040,13 +3086,17 @@ impl TermWindow {
         ))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn final_drag_motion(&mut self) -> Option<WindowOutcome> {
+        if self.drag.is_idle() { return None; }
+        let pos = crate::platform::macos::drag_release_point(&self.window)?;
+        (pos != self.mouse.pos).then(|| self.drag_motion(pos.0, pos.1))
+    }
+
     fn drag_motion(&mut self, x: f64, y: f64) -> WindowOutcome {
         self.mouse.pos = (x, y);
-        if let Detaching::MovingSelf { grab, .. } = self.detach {
-            if let Some(global) = self.global_pointer() {
-                let to = PhysicalPosition::new((global.x - grab.0).round() as i32, (global.y - grab.1).round() as i32);
-                self.window.set_outer_position(to);
-            }
+        if let Detaching::MovingSelf { origin, grab, .. } = self.detach {
+            self.follow_pointer(origin, grab);
             return WindowOutcome::Nothing;
         }
         let (lx, ly) = self.pointer();
@@ -3071,6 +3121,17 @@ impl TermWindow {
         WindowOutcome::Nothing
     }
 
+    fn follow_pointer(&mut self, origin: PhysicalPosition<i32>, grab: (f32, f32)) {
+        if let Some(global) = self.global_pointer() {
+            self.detach = Detaching::MovingSelf { origin, grab, global };
+            let s = self.scale as f64;
+            self.move_dragged(PhysicalPosition::new(
+                (global.x - grab.0 as f64 * s).round() as i32,
+                (global.y - grab.1 as f64 * s).round() as i32,
+            ));
+        }
+    }
+
     fn detach_tab(&mut self, tab: usize) -> WindowOutcome {
         let DragState::Detached { grab, .. } = self.drag.state() else { return WindowOutcome::Nothing };
         let can_position = self.window.inner_position().is_ok();
@@ -3093,7 +3154,8 @@ impl TermWindow {
             DetachPlan::MoveWindow => {
                 self.drag.pin();
                 let origin = self.window.outer_position().unwrap_or_default();
-                self.detach = Detaching::MovingSelf { origin, grab: self.mouse.pos };
+                let left = self.strip_layout().tabs[tab].rect.x;
+                self.follow_pointer(origin, (left + grab.0, grab.1));
                 WindowOutcome::Nothing
             },
             DetachPlan::OnRelease => {
@@ -3127,7 +3189,8 @@ impl TermWindow {
         let effect = self.drag.release(lx, ly, &layout);
         self.window.request_redraw();
         match (detach, effect) {
-            (Detaching::MovingSelf { .. }, _) | (Detaching::Following { .. }, DragEffect::Drop { .. }) => {
+            (Detaching::MovingSelf { global, .. }, _) => WindowOutcome::DropDragged { global },
+            (Detaching::Following { .. }, DragEffect::Drop { .. }) => {
                 self.global_pointer().map_or(WindowOutcome::Nothing, |global| WindowOutcome::DropDragged { global })
             },
             // Released over its own strip without a motion bringing it home.
@@ -3151,7 +3214,7 @@ impl TermWindow {
         match std::mem::replace(&mut self.detach, Detaching::No) {
             Detaching::Following { home, .. } => WindowOutcome::ReturnDragged { index: home },
             Detaching::MovingSelf { origin, .. } => {
-                self.window.set_outer_position(origin);
+                self.move_dragged(origin);
                 WindowOutcome::Nothing
             },
             _ => WindowOutcome::Nothing,

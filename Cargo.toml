@@ -40,7 +40,7 @@ png = "0.18"
 objc2 = "0.5.2"
 # Completion-handler blocks for UNUserNotificationCenter.
 block2 = "0.5"
-objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSDockTile", "NSView", "NSWindow", "NSButton", "NSControl", "NSResponder"] }
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSEvent", "NSDockTile", "NSView", "NSWindow", "NSButton", "NSControl", "NSResponder"] }
 objc2-foundation = { version = "0.2.2", features = ["NSGeometry", "NSString", "NSValue"] }
 
 [target."cfg(unix)".dependencies]
