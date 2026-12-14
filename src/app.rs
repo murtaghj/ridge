@@ -26,7 +26,9 @@ use crate::pane::{GridSize, PaneId};
 use crate::render::glyphs::CellMetrics;
 use crate::window::{AppCtx, FirstTab, TermWindow, WindowOutcome};
 
-pub const DEFAULT_FONT_PT: f32 = 13.0;
+// At 13.5 pt JetBrains Mono still rounds to the same Mac cell width
+// at both 1x and 2x. Other platforms convert points at 96 dpi.
+pub const DEFAULT_FONT_PT: f32 = if cfg!(target_os = "macos") { 13.5 } else { 13.0 };
 
 /// Set at the top of `main`, for the launch-time log line.
 pub static LAUNCHED_AT: OnceLock<Instant> = OnceLock::new();

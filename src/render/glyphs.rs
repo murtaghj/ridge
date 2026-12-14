@@ -16,7 +16,7 @@ use super::icons::{Icon, rasterise_icon};
 pub type SharedFonts = Arc<Mutex<FontSystem>>;
 
 /// The bundled terminal font (the no-ligature build of JetBrains Mono).
-const FAMILY: &str = "JetBrains Mono NL";
+pub(super) const FAMILY: &str = "JetBrains Mono NL";
 const FONT_FILES: [&[u8]; 4] = [
     include_bytes!("../../assets/fonts/JetBrainsMonoNL-Regular.ttf"),
     include_bytes!("../../assets/fonts/JetBrainsMonoNL-Bold.ttf"),
@@ -495,6 +495,19 @@ mod tests {
     fn prebuilt_fonts_give_the_same_cache() {
         let a = GlyphCache::with_fonts(shared(), 13.0, 2.0).metrics();
         assert_eq!(a, cache(2.0).metrics());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_default_increases_type_size_without_losing_columns() {
+        for scale in [1.0, 2.0] {
+            let mut c = GlyphCache::with_fonts(shared(), 13.0, scale);
+            let before = c.metrics();
+            c.set_font_size(crate::app::DEFAULT_FONT_PT);
+            assert!(c.font_size() > 13.0);
+            assert_eq!(c.metrics().width, before.width);
+            assert!(c.metrics().height >= before.height);
+        }
     }
 
     #[test]

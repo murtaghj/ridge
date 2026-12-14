@@ -39,7 +39,7 @@ impl StripMetrics {
     pub const AWAKE_W: f32 = 36.0;
     /// Fits the inbox and the widest count, so tabs never shift as requests arrive.
     pub const INBOX_W: f32 = 60.0;
-    pub const TITLE_PX: f32 = 12.5;
+    pub const TITLE_PX: f32 = 13.0;
     pub const SEPARATOR_H: f32 = 16.0;
     /// Below this tab width only the icon (or, on the active tab, the ×) shows.
     // Keep 16 px for two digits on a narrow inactive tab.
@@ -59,7 +59,7 @@ impl StripMetrics {
     /// `twelve_characters_of_real_titles_fit_the_room_kept_for_them`).
     /// Linux can fall back to DejaVu Sans Bold, which needs more room
     /// for the same twelve capitals and its full-em ellipsis.
-    pub const TITLE_CHAR_W: f32 = if cfg!(target_os = "macos") { 8.25 } else { 11.0 };
+    pub const TITLE_CHAR_W: f32 = if cfg!(target_os = "macos") { 8.5 } else { 11.5 };
     /// The narrowest a tab gets while there is room to spare: its glyph,
     /// with a little room each side.
     pub const MIN_TAB_W: f32 = 28.0;

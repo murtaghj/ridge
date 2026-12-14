@@ -43,9 +43,9 @@ impl ListMetrics {
     const PREVIEW_WIDTH: f32 = 460.0;
     const COLUMN_GAP: f32 = 18.0;
     const MIN_COLUMN: f32 = 480.0;
-    pub const ASK_PX: f32 = 15.0;
+    pub const ASK_PX: f32 = 16.0;
     pub const DETAIL_PX: f32 = 13.5;
-    pub const OPTION_PX: f32 = 14.0;
+    pub const OPTION_PX: f32 = 14.5;
     pub const ANSWER_BTN_W: f32 = 72.0;
     pub const HOUR_BTN_W: f32 = 100.0;
     pub const ANSWER_BTN_H: f32 = 36.0;
@@ -61,8 +61,9 @@ impl ListMetrics {
     /// the right: what the drawing leaves.
     pub const CHOICE_TEXT_X: f32 = 10.0;
     pub const CHOICE_TEXT_RIGHT: f32 = 8.0;
-    /// Where a wrapped option's later lines start, past its number.
-    pub const CHOICE_INDENT: f32 = 22.0;
+    /// A fixed shortcut column keeps every line of a choice aligned.
+    pub const CHOICE_KEY: f32 = 19.0;
+    pub const CHOICE_INDENT: f32 = Self::CHOICE_KEY + 9.0;
     /// An average narrow glyph of the list's text, as a share of its size.
     pub const CELL_EM: f32 = 0.55;
     /// A wrapped ask: characters to a line, the step between lines, and
@@ -1110,34 +1111,30 @@ pub fn choice_hit(row: &AgentRow, n: usize) -> Option<ListHit> {
 pub fn choice_cells() -> usize {
     type L = ListMetrics;
     let text_w = L::PREVIEW_WIDTH - 2.0 * L::PAD - L::TEAM_INDENT - L::TEXT_X - L::TEXT_RIGHT - L::CHOICE_TEXT_X - L::CHOICE_TEXT_RIGHT;
-    (text_w / (StripMetrics::TITLE_PX * L::CELL_EM)) as usize
+    (text_w / (L::OPTION_PX * L::CELL_EM)) as usize
 }
 
-/// An option's text as the lines its button shows: wrapped by the width
-/// each character draws, the first line short of its number (`number`
-/// is the option's 1-based place), the others of their indent. More than
-/// `CHOICE_MAX_LINES` ends in `…`; nothing is cut otherwise.
+/// Fallback when font measurements aren't ready. Each line begins after
+/// the shortcut column. Leave extra space for longer shortcut numbers.
 pub fn choice_lines(text: &str, number: usize) -> Vec<String> {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
     type L = ListMetrics;
-    let all = choice_cells();
-    let prefix = number.to_string().len() + 2;
-    let indent = (L::CHOICE_INDENT / (StripMetrics::TITLE_PX * L::CELL_EM)).ceil() as usize;
-    let room = |line: usize| if line == 0 { all.saturating_sub(prefix) } else { all.saturating_sub(indent) }.max(2);
+    let indent = (L::CHOICE_INDENT / (L::OPTION_PX * L::CELL_EM)).ceil() as usize;
+    let room = choice_cells().saturating_sub(indent.max(number.to_string().len() + 2)).max(2);
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     for word in text.split_whitespace() {
         let mut word = word;
-        let fits = |current: &str, word: &str| UnicodeWidthStr::width(current) + usize::from(!current.is_empty()) + UnicodeWidthStr::width(word) <= room(lines.len());
+        let fits = |current: &str, word: &str| UnicodeWidthStr::width(current) + usize::from(!current.is_empty()) + UnicodeWidthStr::width(word) <= room;
         if !fits(&current, word) && !current.is_empty() {
             lines.push(std::mem::take(&mut current));
         }
         // A word longer than a line is cut across lines.
-        while UnicodeWidthStr::width(word) > room(lines.len()) {
+        while UnicodeWidthStr::width(word) > room {
             let mut used = 0;
             let cut = word.char_indices().find(|(_, c)| {
                 used += UnicodeWidthChar::width(*c).unwrap_or(0);
-                used > room(lines.len())
+                used > room
             });
             let at = cut.map_or(word.len(), |(i, _)| i);
             let at = if at == 0 { word.chars().next().map_or(0, char::len_utf8) } else { at };
@@ -1160,7 +1157,7 @@ pub fn choice_lines(text: &str, number: usize) -> Vec<String> {
         let last = lines.last_mut().expect("at least one line");
         let mut kept = String::new();
         for c in last.chars() {
-            if UnicodeWidthStr::width(kept.as_str()) + UnicodeWidthChar::width(c).unwrap_or(0) >= room(L::CHOICE_MAX_LINES - 1) {
+            if UnicodeWidthStr::width(kept.as_str()) + UnicodeWidthChar::width(c).unwrap_or(0) >= room {
                 break;
             }
             kept.push(c);
@@ -1975,10 +1972,10 @@ mod tests {
             assert_eq!(lines.concat(), *text);
             let button = layout.choices[1][i];
             assert_eq!(button.h, L::CHOICE_H + (lines.len() - 1) as f32 * L::CHOICE_LINE_H);
-            for (n, s) in lines.iter().enumerate() {
-                let w = crate::render::ui_text::grapheme_widths(&cache, s, StripMetrics::TITLE_PX * 2.0, 400)
+            for s in lines {
+                let w = crate::render::ui_text::grapheme_widths(&cache, s, L::OPTION_PX * 2.0, 400)
                     .iter().map(|(_, w)| w).sum::<f32>() / 2.0;
-                let indent = if n == 0 { 13.0 } else { L::CHOICE_INDENT };
+                let indent = L::CHOICE_INDENT;
                 assert!(w + indent <= button.w - L::CHOICE_TEXT_X - L::CHOICE_TEXT_RIGHT, "{s} has width {w}");
             }
         }

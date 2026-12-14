@@ -7,7 +7,7 @@ use crate::procinfo::TabTitle;
 use crate::render::cells::{Frame, GlyphInstance, RectInstance, RectShape};
 use crate::render::glyphs::GlyphCache;
 use crate::render::icons::{Icon, SPINNER_SIZE};
-use crate::render::ui_text::{UiRun, layout_ui_text, line_height};
+use crate::render::ui_text::{Face, UiRun, layout_text, layout_ui_text, line_height};
 use crate::theme::Rgba;
 
 use super::needs_you::{DropdownLayout, EMPTY_TEXT, ListItem, ListMetrics, NeedsYouMenu, TAKE_BACK, format_waited, granted_words};
@@ -29,10 +29,10 @@ pub mod palette {
     pub fn hover_tab() -> Rgba { Rgba::from_hex(0x16171a) }
     pub fn hover_button() -> Rgba { Rgba::from_hex(0x2a2d33) }
     pub fn active_title() -> Rgba { Rgba::from_hex(0xecedf0) }
-    pub fn active_folder() -> Rgba { Rgba::from_hex(0x8b8f98) }
+    pub fn active_folder() -> Rgba { Rgba::from_hex(0xa2a7b1) }
     /// Tabs you are not in sit well back from the one you are.
     pub fn title() -> Rgba { Rgba::from_hex(0x9da1a9) }
-    pub fn folder() -> Rgba { Rgba::from_hex(0x6c7079) }
+    pub fn folder() -> Rgba { Rgba::from_hex(0x878c96) }
     pub fn active_control() -> Rgba { Rgba::from_hex(0x9a9ea6) }
     pub fn control() -> Rgba { Rgba::from_hex(0x7d818a) }
     pub fn pill_edge() -> Rgba { Rgba::from_hex(0x3d4048) }
@@ -364,12 +364,13 @@ pub fn draw_strip_layers(
                 frame.rects.push(r(badge, fill, RectShape::RoundedAll, 5.0));
                 centred_text(cache, "Standalone", palette::waiting(), badge, 10.5 * s, s, frame);
             }
-            let (title_colour, folder_colour, weight) = if active {
-                (palette::active_title(), palette::active_folder(), 600)
+            let (title_colour, folder_colour) = if active {
+                (palette::active_title(), palette::active_folder())
             } else {
-                (palette::title(), palette::folder(), 400)
+                (palette::title(), palette::folder())
             };
             let px = M::TITLE_PX * s;
+            let (px, weight) = if active { (px, 600) } else { inactive_type(px, title_rect.w * s) };
             // Fitted so crowded tabs stay apart (none: icon only).
             let runs: Vec<UiRun> = std::mem::take(&mut labels[i])
                 .into_iter()
@@ -586,13 +587,24 @@ pub fn label_active(widths: &mut TitleWidths, cache: &GlyphCache, title: &TabTit
     runs(&g, &fit, m.name_n)
 }
 
+// Keep two-digit agent numbers legible even in the 16 px left on a
+// crowded strip. Use identical metrics for fitting and drawing.
+fn inactive_type(px: f32, room: f32) -> (f32, u16) {
+    if room < 3.0 * px {
+        (px * (12.5 / StripMetrics::TITLE_PX), 400)
+    } else {
+        (px, 500)
+    }
+}
+
 /// The labels of tabs you are not in, `room` (physical px) wide, for
 /// `titles`: every title the strip shows, so each label depends on what
 /// else shows and not on which tab you are in (see
 /// [`crate::chrome::fit::label_others`]).
 pub fn label_others_in(widths: &mut TitleWidths, cache: &GlyphCache, titles: &[&TabTitle], px: f32, room: f32) -> Vec<Vec<(String, bool)>> {
     use crate::chrome::fit::{Title, label_others, runs};
-    let measured: Vec<_> = titles.iter().map(|t| widths.measure(cache, t, px, 400)).collect();
+    let (px, weight) = inactive_type(px, room);
+    let measured: Vec<_> = titles.iter().map(|t| widths.measure(cache, t, px, weight)).collect();
     let pieces: Vec<Vec<(&str, f32)>> = measured.iter().map(|m| m.pieces()).collect();
     let texts: Vec<&str> = measured.iter().map(|m| m.text.as_str()).collect();
     let fitted: Vec<Title> = measured.iter().zip(&pieces).map(|(m, g)| Title { graphemes: g, name_n: m.name_n, sep_n: m.sep_n }).collect();
@@ -908,7 +920,10 @@ pub fn draw_needs_you(
                     frame.rects.push(rounded(inset, palette::inset(), 7.0));
                     for (cy, text, always) in &parts.inset_lines {
                         let colour = if *always { palette::title() } else { palette::active_title() };
-                        line(cache, s, &[run(text, colour, 400)], by, inset.x + 10.0, *cy, inset.right() - 8.0, &mut frame.glyphs);
+                        let face = if *always { Face::Interface } else { Face::Command };
+                        let top = (*cy * s - line_height(by) / 2.0).round();
+                        let origin = [((inset.x + 10.0) * s).round(), top];
+                        layout_text(face, cache, &[run(text, colour, 400)], by, origin, (inset.w - 18.0) * s, &mut frame.glyphs);
                     }
                 }
             },
@@ -997,7 +1012,22 @@ pub fn draw_needs_you(
                 None if is_done => ("Done", palette::active_title()),
                 None => ("Other… (type an answer)", palette::card_body()),
             };
-            let number = if ticked { palette::close_button_text() } else { palette::dim() };
+            let review = row.lines.as_ref().and_then(|l| l.shortened.get(i)) == Some(&true);
+            if review && (layout.panel.w < 220.0 || layout.panel.h < 120.0) {
+                let cy = rect.y + L::CHOICE_H / 2.0;
+                line(cache, s, &[run("Enlarge to review", palette::waiting(), 500)], small, rect.x + 6.0, cy, rect.right() - 4.0, &mut frame.glyphs);
+                continue;
+            }
+            let key = Rect {
+                x: rect.x + L::CHOICE_TEXT_X,
+                y: rect.y + (L::CHOICE_H - L::CHOICE_KEY) / 2.0,
+                w: L::CHOICE_KEY, h: L::CHOICE_KEY,
+            };
+            let ink = if ticked { palette::close_button_text() } else { palette::card_body() };
+            let key_fill = if ticked { palette::active_title() } else { palette::inset() };
+            frame.rects.push(rounded(key, key_fill, 5.0));
+            centred_label(cache, &(i + 1).to_string(), ink, key, s, frame);
+            let left = key.x + L::CHOICE_INDENT;
             // A long option's text runs on, under its first line.
             let fallback;
             let lines = match row.lines.as_ref().and_then(|l| l.choices.get(i)) {
@@ -1010,16 +1040,11 @@ pub fn draw_needs_you(
             for (n, text) in lines.iter().enumerate() {
                 let cy = rect.y + L::CHOICE_H / 2.0 + n as f32 * L::CHOICE_LINE_H;
                 if n == 0 {
-                    let review = row.lines.as_ref().and_then(|l| l.shortened.get(i)) == Some(&true);
-                    if review && (layout.panel.w < 220.0 || layout.panel.h < 120.0) {
-                        line(cache, s, &[run("Enlarge to review", palette::waiting(), 500)], small, rect.x + 6.0, cy, rect.right() - 4.0, &mut frame.glyphs);
-                        break;
-                    }
-                    let prefix = if review { format!("{}  Review  ", i+1) } else { format!("{}  ", i+1) };
-                    let runs = [run(&prefix, if review && !ticked { palette::waiting() } else { number }, 500), run(text, colour, if is_done { 500 } else { 400 })];
-                    line(cache, s, &runs, px, rect.x + L::CHOICE_TEXT_X, cy, rect.right() - L::CHOICE_TEXT_RIGHT, &mut frame.glyphs);
+                    let prefix = if review { "Review  " } else { "" };
+                    let runs = [run(prefix, if ticked { ink } else { palette::waiting() }, 500), run(text, colour, if is_done { 500 } else { 400 })];
+                    line(cache, s, &runs, px, left, cy, rect.right() - L::CHOICE_TEXT_RIGHT, &mut frame.glyphs);
                 } else {
-                    line(cache, s, &[run(text, colour, 400)], px, rect.x + L::CHOICE_TEXT_X + L::CHOICE_INDENT, cy, rect.right() - L::CHOICE_TEXT_RIGHT, &mut frame.glyphs);
+                    line(cache, s, &[run(text, colour, 400)], px, left, cy, rect.right() - L::CHOICE_TEXT_RIGHT, &mut frame.glyphs);
                 }
             }
         }

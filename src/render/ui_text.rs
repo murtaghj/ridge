@@ -24,6 +24,23 @@ pub fn ui_attrs(family: &'static str, weight: u16) -> Attrs<'static> {
     Attrs::new().family(Family::Name(family)).weight(Weight(weight))
 }
 
+/// Use the same face to measure and draw each line, including wrapped
+/// commands in approval cards.
+#[derive(Clone, Copy)]
+pub(crate) enum Face {
+    Interface,
+    Command,
+}
+
+impl Face {
+    fn family(self, fonts: &FontSystem) -> &'static str {
+        match self {
+            Self::Interface => ui_family(fonts),
+            Self::Command => super::glyphs::FAMILY,
+        }
+    }
+}
+
 /// A stretch of text in one colour and weight.
 pub struct UiRun {
     pub text: String,
@@ -42,11 +59,23 @@ pub fn layout_ui_text(
     max_w: f32,
     out: &mut Vec<GlyphInstance>,
 ) -> f32 {
+    layout_text(Face::Interface, cache, runs, px, origin, max_w, out)
+}
+
+pub(crate) fn layout_text(
+    face: Face,
+    cache: &mut GlyphCache,
+    runs: &[UiRun],
+    px: f32,
+    origin: [f32; 2],
+    max_w: f32,
+    out: &mut Vec<GlyphInstance>,
+) -> f32 {
     // Shape under the font lock, then rasterise (which takes it again).
     let placed: Vec<(cosmic_text::CacheKey, f32, f32, f32, usize)> = {
         let fonts = cache.fonts().clone();
         let mut fonts = fonts.lock().unwrap_or_else(|p| p.into_inner());
-        let family = ui_family(&fonts);
+        let family = face.family(&fonts);
         let mut buffer = Buffer::new(&mut fonts, Metrics::new(px, line_height(px)));
         let spans = runs.iter().enumerate().map(|(i, r)| (r.text.as_str(), ui_attrs(family, r.weight).metadata(i)));
         buffer.set_rich_text(spans, &ui_attrs(family, 400), Shaping::Advanced, None);
@@ -79,11 +108,15 @@ pub fn layout_ui_text(
 /// Each grapheme of `text` set as one line at `px` (physical) and
 /// `weight`: its byte range in `text` and its width.
 pub fn grapheme_widths(cache: &GlyphCache, text: &str, px: f32, weight: u16) -> Vec<(std::ops::Range<usize>, f32)> {
+    text_widths(Face::Interface, cache, text, px, weight)
+}
+
+pub(crate) fn text_widths(face: Face, cache: &GlyphCache, text: &str, px: f32, weight: u16) -> Vec<(std::ops::Range<usize>, f32)> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut widths: Vec<(std::ops::Range<usize>, f32)> = text.grapheme_indices(true).map(|(i, g)| (i..i + g.len(), 0.0)).collect();
     let fonts = cache.fonts().clone();
     let mut fonts = fonts.lock().unwrap_or_else(|p| p.into_inner());
-    let family = ui_family(&fonts);
+    let family = face.family(&fonts);
     let mut buffer = Buffer::new(&mut fonts, Metrics::new(px, line_height(px)));
     buffer.set_text(text, &ui_attrs(family, weight), Shaping::Advanced, None);
     buffer.shape_until_scroll(&mut fonts, false);

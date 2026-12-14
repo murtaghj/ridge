@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::needs_you::{ListItem, ListMetrics as L};
 use crate::agent::board::AgentRow;
 use crate::render::glyphs::GlyphCache;
-use crate::render::ui_text::grapheme_widths;
+use crate::render::ui_text::{Face, grapheme_widths, text_widths};
 
 /// Keep the most recently typed grapheme beside the caret at any scale.
 pub fn draft_tail(cache: &GlyphCache, text: &str, px: f32, room: f32) -> String {
@@ -110,6 +110,7 @@ fn choice_preview(value: &str) -> String {
 impl CardText {
     fn new(row: &AgentRow, width: f32, scale: f32, cache: &GlyphCache) -> Self {
         let text = Font {
+            face: Face::Interface,
             cache,
             scale,
             size: L::OPTION_PX,
@@ -142,7 +143,7 @@ impl CardText {
         let box_width = width - 18.0;
         if let Some(detail) = &row.detail {
             inset.extend(
-                small
+                Font { face: Face::Command, ..small }
                     .wrap(detail, box_width, box_width, usize::MAX, false)
                     .into_iter()
                     .map(|line| (line, false)),
@@ -167,18 +168,16 @@ impl CardText {
         let choices = row
             .choices
             .iter()
-            .enumerate()
-            .map(|(i, label)| {
+            .map(|label| {
                 let preview = choice_preview(label);
-                let prefix = text.width(&format!("{}  ", i + 1), 500);
                 let limit = inner - L::CHOICE_INDENT;
                 let (lines, cut) =
-                    text.wrap_checked(&preview, inner - prefix, limit, L::CHOICE_MAX_LINES, true);
+                    text.wrap_checked(&preview, limit, limit, L::CHOICE_MAX_LINES, true);
                 let review = cut || preview != *label;
                 shortened.push(review);
                 if review {
-                    let prefix = text.width(&format!("{}  Review  ", i + 1), 500);
-                    text.wrap(&preview, inner - prefix, limit, L::CHOICE_MAX_LINES, true)
+                    let prefix = text.width("Review  ", 500);
+                    text.wrap(&preview, limit - prefix, limit, L::CHOICE_MAX_LINES, true)
                 } else {
                     lines
                 }
@@ -198,6 +197,7 @@ impl CardText {
 /// The full option is measured only when someone asks to inspect it.
 pub fn review_lines(cache: &GlyphCache, text: &str, scale: f32, room: f32) -> Vec<String> {
     Font {
+        face: Face::Interface,
         cache,
         scale,
         size: L::OPTION_PX,
@@ -206,6 +206,7 @@ pub fn review_lines(cache: &GlyphCache, text: &str, scale: f32, room: f32) -> Ve
 }
 
 struct Font<'a> {
+    face: Face,
     cache: &'a GlyphCache,
     scale: f32,
     size: f32,
@@ -213,7 +214,7 @@ struct Font<'a> {
 
 impl Font<'_> {
     fn width(&self, text: &str, weight: u16) -> f32 {
-        grapheme_widths(self.cache, text, self.size * self.scale, weight)
+        text_widths(self.face, self.cache, text, self.size * self.scale, weight)
             .iter()
             .map(|(_, w)| w)
             .sum::<f32>()
@@ -236,7 +237,7 @@ impl Font<'_> {
         keep_end: bool,
     ) -> (Vec<String>, bool) {
         let text = text.trim();
-        let glyphs = grapheme_widths(self.cache, text, self.size * self.scale, 400);
+        let glyphs = text_widths(self.face, self.cache, text, self.size * self.scale, 400);
         let mut lines = Vec::new();
         let mut start = 0;
         while start < glyphs.len() && lines.len() < max {
@@ -302,6 +303,18 @@ impl Font<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_details_use_fixed_pitch_and_wrap_at_the_drawn_width() {
+        let cache = GlyphCache::new(13.0, 2.0);
+        let command = Font { face: Face::Command, cache: &cache, scale: 2.0, size: L::DETAIL_PX };
+        assert_eq!(command.width("iiii", 400), command.width("WWWW", 400));
+        let text = "git diff -- src/über-long-folder/file.rs --stat";
+        let lines = command.wrap(text, 130.0, 130.0, usize::MAX, false);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|s| command.width(s, 400) <= 130.0));
+        assert_eq!(lines.concat().replace(' ', ""), text.replace(' ', ""));
+    }
 
     #[test]
     fn a_unicode_draft_keeps_its_end_visible_next_to_the_caret() {
