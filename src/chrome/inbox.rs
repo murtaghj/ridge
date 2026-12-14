@@ -30,7 +30,8 @@ pub struct Nav {
     pub incidents: usize,
     pub unsaved: bool,
     pub overflow: bool,
-    pub empty: bool,
+    /// Number of cards in this tab before applying New & updated.
+    pub filtered_total: Option<usize>,
     pub memory: bool,
 }
 
@@ -77,7 +78,21 @@ impl Nav {
         out
     }
     pub fn height(&self, w: f32) -> f32 {
-        (if w < 846.0 { 86.0 } else { 58.0 }) + if self.unsaved { 28.0 } else { 0.0 }
+        let tabs = if w < 846.0 { 86.0 } else { 58.0 };
+        let extra = usize::from(self.filtered_total.is_some()) + usize::from(self.unsaved);
+        tabs + 28.0 * extra as f32
+    }
+
+    pub fn filter_summary(&self, shown: usize, width: f32) -> Option<String> {
+        let total = self.filtered_total?;
+        Some(match (shown, total) {
+            (0, 0) => "No new or updated cards".into(),
+            (0, _) if width < 420.0 => format!("No updates   ·   {total} hidden"),
+            (0, 1) => "No new or updated cards   ·   1 unchanged card hidden".into(),
+            (0, _) => format!("No new or updated cards   ·   {total} unchanged cards hidden"),
+            _ if width < 550.0 => format!("New & updated   ·   {shown} of {total}"),
+            _ => format!("Showing {shown} of {total}   ·   Cards you haven’t seen yet or that changed since you saw them."),
+        })
     }
 }
 
@@ -450,25 +465,27 @@ pub fn filtered(mut items: Vec<ListItem>, view: View, last: &LastLook, changes: 
     let mut sessions = Vec::new();
     let mut plan = None;
     let mut count = 0;
+    let mut total = 0;
     for item in items {
-        match &item {
+        let new = match &item {
             ListItem::Entry(c) if c.matches(view) => {
                 let (key, version) = c.stamp();
-                let new = last.1.get(&key) != Some(&version);
-                count += usize::from(new);
-                if new || !changes {
-                    cards.push(item);
-                }
+                last.1.get(&key) != Some(&version)
             }
-            ListItem::Row(r) if view == View::All => {
-                let new = !last.knows(r);
-                count += usize::from(new);
-                if new || !changes {
-                    sessions.push(r.clone());
-                }
+            ListItem::Row(r) if view == View::All => !last.knows(r),
+            ListItem::Plan(_) => {
+                plan = Some(item);
+                continue;
             }
-            ListItem::Plan(_) => plan = Some(item),
-            _ => {}
+            _ => continue,
+        };
+        total += 1;
+        count += usize::from(new);
+        if new || !changes {
+            match item {
+                ListItem::Row(row) => sessions.push(row),
+                card => cards.push(card),
+            }
         }
     }
     let mut rows = list_items(&sessions);
@@ -491,18 +508,14 @@ pub fn filtered(mut items: Vec<ListItem>, view: View, last: &LastLook, changes: 
         rows.extend(latest);
     }
     rows.extend(calm);
-    nav.empty = rows.is_empty();
-    if nav.empty {
-        rows.push(ListItem::Header(if changes {
-            "No new changes"
-        } else {
-            match view {
-                View::Decisions => "No open decisions",
-                View::Incidents => "No open incidents",
-                View::History => "No recorded answers or resolved incidents yet",
-                View::All => "Nothing needs you",
-                View::Memory => "No kept decisions",
-            }
+    nav.filtered_total = changes.then_some(total);
+    if rows.is_empty() && !changes {
+        rows.push(ListItem::Header(match view {
+            View::Decisions => "No open decisions",
+            View::Incidents => "No open incidents",
+            View::History => "No recorded answers or resolved incidents yet",
+            View::All => "Nothing needs you",
+            View::Memory => "No kept decisions",
         }));
     }
     rows.insert(0, ListItem::Nav(nav));
@@ -712,7 +725,7 @@ impl Editor {
 }
 
 /// Build a window's memory view only on request. Do not mix its cards
-/// with the app-wide badge, the "since last look" count or session rows.
+/// with the app-wide badge, the update count or session rows.
 pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
     let mut items = vec![ListItem::Nav(Nav {
         memory: true,

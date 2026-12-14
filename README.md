@@ -48,7 +48,7 @@ Ridge runs on Wayland and X11 and needs a GPU driver with Vulkan or OpenGL.
    To answer supported Claude requests in Ridge, accept the optional add-on
    prompt or [install it from a Ridge tab](#claude-code-add-on).
 2. Give each agent a task. Press **Cmd+Shift+A** to open Needs You across
-   windows. Select **Since last look** to catch up on changes.
+   windows. Select **New & updated** to catch up on changes.
 3. Press **Enter** to open the selected session or **Esc** to get back to work.
    **Cmd+Shift+P** searches tabs and shows recently used sessions.
 
@@ -137,12 +137,17 @@ windows. On wide screens, cards sit side by side. Left and Right move
 within a pair. Up and Down visit every card in reading order. Enter opens
 the selected session. Escape returns to the terminal.
 
-Choose **Since last look** or press Tab to see only new or changed
-cards across all windows. The count compares each card with the last
-time it was visible in Needs You. Scrolling past a card's edge leaves
-it unseen. The comparison stays fixed while you read. Each visit starts
-on **All** so outstanding requests are still easy to find. Restarting
-Ridge clears the comparison.
+Choose **New & updated** (**Updates** on narrow windows) or press Tab
+to show cards you haven't seen in Needs You or that have changed since
+you saw them. The count applies to the current view across all windows.
+For example, a question you saw yesterday can still count toward the
+Needs You badge even when there are zero updates. Choose **Clear filter**
+or press Tab again to bring back the unchanged cards.
+
+Ridge remembers which cards were visible when you last used the panel.
+Glimpsing a card's edge leaves it unseen. Reading a card keeps it in
+the filtered list for this visit. Reopening Needs You starts on **All**.
+Restarting Ridge clears the comparison.
 
 New requests, selection changes and the Review screen have a half-second
 pause from the first visible frame before you can answer. You can still
@@ -488,8 +493,8 @@ for it (your browser, your editor, Finder for a folder).
 
 With the Claude Code add-on, the bar under each agent tab shows how full
 its context window is. It turns amber at 80%. Needs You shows the same
-percentage in the session row and keeps account usage visible in both
-**All** and **Since last look**.
+percentage in the session row and keeps account usage visible while
+you filter cards.
 
 - **Subscription limits** show the 5-hour and weekly percentages and resets.
 - **Personal spend limits** appear when Claude Code reports a

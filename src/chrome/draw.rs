@@ -812,21 +812,33 @@ pub fn draw_needs_you(
     if let Some([all, changes]) = filters {
         let track = Rect { w: all.w + changes.w, ..all };
         if matches!(menu.items.first(), Some(ListItem::Nav(_))) {
-            let tint = if menu.changes_only { palette::close_button() } else { palette::deny_button() };
-            let switch = Rect { x: all.x + 4.0, y: all.centre().1 - 9.0, w: 33.0, h: 18.0 };
-            panel.rects.push(rounded(switch, tint, 9.0));
-            let knob = Rect { x: switch.x + if menu.changes_only { 17.0 } else { 2.0 }, y: switch.y + 2.0, w: 14.0, h: 14.0 };
-            panel.rects.push(rounded(knob, palette::active_title(), 7.0));
-            let label =
-                if changes.w > 100.0 { format!("Since last look  {}", menu.change_count) } else { format!("New  {}", menu.change_count) };
-            line(cache, s, &[run(&label, palette::card_body(), 500)], by, changes.x, changes.centre().1, changes.right(), &mut panel.glyphs);
+            let cy = track.centre().1;
+            if menu.changes_only {
+                panel.rects.push(rounded(track, palette::close_button(), 9.0));
+                let ink = palette::close_button_text();
+                let icon = Rect { x: track.centre().0 - 48.0, y: cy - 6.0, w: 12.0, h: 12.0 };
+                draw_icon(Icon::Close, icon, ink, s, cache, panel);
+                line(cache, s, &[run("Clear filter", ink, 600)], by, icon.right() + 8.0, cy, track.right(), &mut panel.glyphs);
+            } else {
+                panel.rects.push(rounded(track, palette::hover_button(), 9.0));
+                let ink = if menu.change_count > 0 { palette::close_button() } else { palette::title() };
+                let icon = Rect { x: track.x + 10.0, y: cy - 8.0, w: 16.0, h: 16.0 };
+                draw_icon(Icon::Filter, icon, ink, s, cache, panel);
+                let label = if track.w >= 180.0 { "New & updated" } else { "Updates" };
+                let count = menu.change_count.to_string();
+                let w = (10.0 + count.len() as f32 * 8.0).max(22.0);
+                let badge = Rect { x: track.right() - w - 7.0, y: cy - 9.0, w, h: 18.0 };
+                panel.rects.push(rounded(badge, palette::active_tab(), 6.0));
+                centred_text(cache, &count, ink, badge, small, s, panel);
+                line(cache, s, &[run(label, palette::card_body(), 500)], by, icon.right() + 7.0, cy, badge.x - 4.0, &mut panel.glyphs);
+            }
         } else {
             panel.rects.push(rounded(track, palette::deny_button(), track.h / 2.0));
             let selected = if menu.changes_only { changes } else { all };
             let selected = Rect { x: selected.x + 2.0, y: selected.y + 2.0, w: selected.w - 4.0, h: selected.h - 4.0 };
             panel.rects.push(rounded(selected, palette::hover_button(), selected.h / 2.0));
             let count = menu.change_count;
-            let label = if changes.w > 100.0 { format!("Since last look  {count}") } else { format!("New  {count}") };
+            let label = if changes.w > 100.0 { format!("New & updated  {count}") } else { format!("Updates  {count}") };
             let ink = |chosen| if chosen { palette::active_title() } else { palette::title() };
             centred_label(cache, "All", ink(!menu.changes_only), all, s, panel);
             centred_label(cache, &label, ink(menu.changes_only), changes, s, panel);
@@ -846,6 +858,10 @@ pub fn draw_needs_you(
                         frame.rects.push(rounded(bounds, palette::row_selected(), 9.0));
                     }
                     centred_label(cache, &label, if selected { palette::active_title() } else { palette::title() }, bounds, s, frame);
+                }
+                if let Some(summary) = nav.filter_summary(menu.change_count, rect.w) {
+                    let cy = rect.y + rect.h - if nav.unsaved { 48.0 } else { 20.0 };
+                    line(cache, s, &[run(&summary, palette::card_body(), 400)], by, rect.x + 2.0, cy, rect.right(), &mut frame.glyphs);
                 }
                 if nav.unsaved {
                     line(
@@ -1119,7 +1135,7 @@ pub fn draw_needs_you(
     if let Some(footer) = layout.footer {
         let text = match (layout.hidden, layout.more_below) {
             (0, true) => "More below".to_string(),
-            (0, false) if menu.changes_only => "No new changes".to_string(),
+            (0, false) if menu.changes_only => "No new or updated cards".to_string(),
             (0, false) => EMPTY_TEXT.to_string(),
             (n, _) => format!("+{n} more"),
         };
@@ -2254,7 +2270,7 @@ mod tests {
     #[test]
     fn empty_needs_you_says_so() {
         let (f, _) = menu_frame(&[], 0);
-        let labels = format!("{EMPTY_TEXT} All Since last look 0");
+        let labels = format!("{EMPTY_TEXT} All New & updated 0");
         assert_eq!(f.glyphs.len(), labels.chars().filter(|c| !c.is_whitespace()).count());
     }
 

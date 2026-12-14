@@ -111,6 +111,66 @@ fn last_look_changes_only_after_the_card_has_been_drawn() {
 }
 
 #[test]
+fn updates_explain_hidden_cards_and_count_only_the_current_view() {
+    let mut status = claude("DECISION: Continue?");
+    let mut inbox = Inbox::default();
+    inbox.observe(&row(&status));
+    let size = LogicalSize::new(1000., 720.);
+    let mut menu = NeedsYouMenu::new(vec![]);
+    let first = view(&inbox, &[row(&status)], View::All);
+    menu.last_look.record(&first, &first.layout(size, size.width));
+    menu.show_changes(true);
+    let refresh = |menu: &mut NeedsYouMenu, status: &PaneStatus| {
+        let items = menu.filtered(inbox::items(&[row(status)], &inbox));
+        menu.set_items(items);
+        let ListItem::Nav(nav) = &menu.items[0] else { panic!() };
+        nav.filter_summary(menu.change_count, size.width)
+    };
+
+    let empty = refresh(&mut menu, &status).unwrap();
+    assert!(empty.contains("1 unchanged card hidden"));
+    assert_eq!(inbox.attention(), 1);
+    assert_eq!(menu.selected, None);
+
+    status.on_claude_permission(Instant::now(), "Allow?".into(), None, None);
+    let summary = refresh(&mut menu, &status).unwrap();
+    assert!(summary.starts_with("Showing 1 of 2"));
+    assert!(matches!(menu.items[1], ListItem::Row(_)));
+    assert_eq!(cards(&menu), 0);
+
+    menu.view = View::Decisions;
+    assert_eq!(refresh(&mut menu, &status).unwrap(), empty);
+    menu.show_changes(false);
+    assert!(refresh(&mut menu, &status).is_none());
+    assert_eq!(cards(&menu), 1);
+    assert_eq!(menu.change_count, 0);
+}
+
+#[test]
+fn update_filter_stays_visible_while_the_header_scrolls_away() {
+    let mut inbox = Inbox::default();
+    for i in 0..10 {
+        inbox.pin("test", "Preview", &format!("Keep version {i}?"));
+    }
+    let mut menu = view(&inbox, &[], View::All);
+    menu.show_changes(true);
+    let items = menu.filtered(inbox::items(&[], &inbox));
+    menu.set_items(items);
+    for width in [320., 390., 910., 1280.] {
+        for offset in [4., 40., 165.] {
+            menu.offset = offset;
+            let layout = menu.layout(LogicalSize::new(width, 350.), width);
+            let band = layout.above.unwrap();
+            for part in layout.filters(&menu.items).unwrap() {
+                assert!(part.y >= band.y && part.y + part.h <= band.y + band.h);
+                let (x, y) = part.centre();
+                assert!(layout.filter_hit(&menu.items, x, y).is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn pinning_never_needs_a_question_mark_or_a_live_reply_socket() {
     let s = claude("Two approaches are possible.");
     let mut inbox = Inbox::default();

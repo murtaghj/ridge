@@ -920,11 +920,12 @@ impl DropdownLayout {
     /// hit testing share these bounds even when the first card is a team.
     pub fn filters(&self, items: &[ListItem]) -> Option<[Rect; 2]> {
         if matches!(items.first(), Some(ListItem::Nav(n)) if n.memory) { return None; }
-        let bar = if self.first == 0 && matches!(items.first(),Some(ListItem::Nav(_))) {
+        let bar = if let Some(above) = self.above {
+            // Keep the filter reachable while the header scrolls out.
+            above
+        } else if self.first == 0 && matches!(items.first(),Some(ListItem::Nav(_))) {
             let bar = *self.items.first()?;
             Rect { y:bar.y+10.0, h:32.0, ..bar }
-        } else if let Some(above) = self.above {
-            above
         } else if self.items.is_empty() && !self.more_below {
             self.footer?
         } else if self.first == 0 && matches!(items.first(), Some(ListItem::Header(_) | ListItem::Team(_))) {
@@ -932,7 +933,9 @@ impl DropdownLayout {
         } else { return None };
         if bar.w < 156.0 || bar.h < 22.0 { return None; }
         let h = (bar.h - 2.0).min(30.0);
-        let w = if bar.w >= 390.0 && !(matches!(items.first(),Some(ListItem::Nav(_))) && (846.0..852.0).contains(&bar.w)) { 166.0 } else { 80.0 };
+        let w = if matches!(items.first(), Some(ListItem::Nav(_))) {
+            if bar.w >= 332.0 { 142.0 } else { 80.0 }
+        } else if bar.w >= 390.0 { 166.0 } else { 80.0 };
         let changes = Rect { x: bar.right() - w, y: bar.centre().1 - h / 2.0, w, h };
         Some([Rect { x: changes.x - 46.0, w: 46.0, ..changes }, changes])
     }
