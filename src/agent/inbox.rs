@@ -4,7 +4,7 @@ use super::{board::AgentRow, hooks::cleaned};
 use crate::pane::PaneId;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -54,10 +54,13 @@ impl Summary {
             if fence || line.is_empty() {
                 continue;
             }
-            let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).or_else(|| {
-                let (num, text) = line.split_once(". ")?;
-                num.parse::<u16>().ok().map(|_| text)
-            });
+            let bullet = line
+                .strip_prefix("- ")
+                .or_else(|| line.strip_prefix("* "))
+                .or_else(|| {
+                    let (num, text) = line.split_once(". ")?;
+                    num.parse::<u16>().ok().map(|_| text)
+                });
             let label = bullet.unwrap_or(line).trim_start_matches(['#', ' ', '*']);
             if label
                 .trim_end_matches(['*', ':', ' '])
@@ -67,7 +70,8 @@ impl Summary {
                 continue;
             }
             let question = if let Some((key, text)) = label.split_once(':')
-                && (key.eq_ignore_ascii_case("decision") || key.eq_ignore_ascii_case("open decision"))
+                && (key.eq_ignore_ascii_case("decision")
+                    || key.eq_ignore_ascii_case("open decision"))
             {
                 text.trim_start_matches(['*', ' '])
             } else if list && bullet.is_some() {
@@ -95,7 +99,11 @@ impl Summary {
         let mut info = if let Some(saved) = report.get("ridge_summary") {
             serde_json::from_value(saved.clone()).ok()?
         } else {
-            let mut info = Self::capture(report["last_assistant_message"].as_str().unwrap_or_default());
+            let mut info = Self::capture(
+                report["last_assistant_message"]
+                    .as_str()
+                    .unwrap_or_default(),
+            );
             info.tasks = report["background_tasks"].as_array().map(Vec::len);
             info.schedules = report["session_crons"].as_array().map(Vec::len);
             info
@@ -159,6 +167,9 @@ pub struct Record {
     pub count: u32,
     pub acknowledged: Option<u64>,
     pub outcome: Option<String>,
+    // Break ties between resolutions within the same second, even after restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,9 +180,9 @@ pub enum Change {
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
-struct Log {
-    next: u64,
-    entries: Vec<Record>,
+pub(super) struct Log {
+    pub next: u64,
+    pub entries: Vec<Record>,
 }
 
 impl Log {
@@ -180,11 +191,9 @@ impl Log {
         if text.is_empty() {
             return;
         }
-        if let Some(old) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.session == session && e.kind == kind && e.text == text && e.outcome.is_none())
-        {
+        if let Some(old) = self.entries.iter_mut().find(|e| {
+            e.session == session && e.kind == kind && e.text == text && e.outcome.is_none()
+        }) {
             if kind == Kind::Incident {
                 old.count = old.count.saturating_add(1);
                 old.version += 1;
@@ -204,18 +213,35 @@ impl Log {
             count: 1,
             acknowledged: None,
             outcome: None,
+            resolution: None,
         });
     }
 
     fn edit(&mut self, id: u64, version: u64, change: Change, note: &str) -> bool {
-        let Some(e) = self.entries.iter_mut().find(|e| e.id == id && e.version == version) else {
+        let sequence = self
+            .entries
+            .iter()
+            .filter_map(|e| e.resolution)
+            .max()
+            .unwrap_or_default()
+            .saturating_add(1);
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.version == version)
+        else {
             return false;
         };
         match change {
-            Change::Acknowledge if e.kind == Kind::Incident && e.outcome.is_none() && e.acknowledged.is_none() => {
+            Change::Acknowledge
+                if e.kind == Kind::Incident && e.outcome.is_none() && e.acknowledged.is_none() =>
+            {
                 e.acknowledged = Some(now())
             }
-            Change::Close if e.outcome.is_none() && !note.trim().is_empty() => e.outcome = Some(plain(note, 1200)),
+            Change::Close if e.outcome.is_none() && !note.trim().is_empty() => {
+                e.resolution = Some(sequence);
+                e.outcome = Some(plain(note, 1200))
+            }
             Change::Reopen if e.outcome.is_some() => {
                 // Keep the prior resolution in History.
                 let prior = e.clone();
@@ -228,15 +254,67 @@ impl Log {
         e.at = now();
         true
     }
+
+    // Bound closed history by resolution time. Never evict pending work.
+    fn trim(&mut self) {
+        let mut closed: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| e.outcome.is_some())
+            .map(|e| (e.resolution, e.at, e.id))
+            .collect();
+        if closed.len() > 300 {
+            closed.sort_unstable();
+            let expired: std::collections::HashSet<_> =
+                closed[..closed.len() - 300].iter().map(|e| e.2).collect();
+            self.entries.retain(|e| !expired.contains(&e.id));
+        }
+    }
+
+    pub(super) fn validate(&self) -> io::Result<()> {
+        let mut ids = std::collections::HashSet::new();
+        if self.next >= i64::MAX as u64
+            || self.entries.iter().any(|r| {
+                r.version == 0
+                    || r.version >= i64::MAX as u64
+                    || r.id == 0
+                    || r.id > self.next
+                    || !ids.insert(r.id)
+            })
+        {
+            return Err(io::Error::other("invalid log"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+enum Store {
+    #[default]
+    Memory,
+    #[cfg(unix)]
+    Legacy(PathBuf),
+    #[cfg(unix)]
+    Encrypted(std::rc::Rc<super::encrypted::Database>),
+    Unavailable,
 }
 
 #[derive(Default)]
 pub struct Inbox {
     log: Log,
-    dir: Option<PathBuf>,
+    store: Store,
     seen: HashMap<PaneId, u64>,
+    pending: VecDeque<Observation>,
+    retry: super::persistence::SaveTimer,
     pub unsaved: bool,
+    pub overflow: bool,
     pub deliveries: HashMap<u64, Delivery>,
+}
+
+struct Observation {
+    session: String,
+    title: String,
+    update: Arc<Update>,
 }
 
 pub struct Delivery {
@@ -246,26 +324,39 @@ pub struct Delivery {
     pub session: String,
     pub answer: Option<(u64, u64, String)>,
 }
+
+impl Delivery {
+    pub fn recording_failed(&self) -> bool {
+        self.result == Some(true) && self.answer.is_some()
+    }
+}
+
 pub const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Inbox {
     pub fn open(home: &Path) -> Self {
         #[cfg(unix)]
         if let Ok(dir) = super::storage::support_dir(home) {
-            return match read(&dir) {
-                Ok(log) => Self {
-                    log,
-                    dir: Some(dir),
-                    ..Self::default()
-                },
-                Err(_) => Self {
-                    unsaved: true,
-                    ..Self::default()
-                },
+            let log = read(&dir);
+            return Self {
+                store: Store::Legacy(dir),
+                unsaved: log.is_err(),
+                log: log.unwrap_or_default(),
+                ..Self::default()
             };
         }
         Self {
+            store: Store::Unavailable,
             unsaved: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn encrypted(db: std::rc::Rc<super::encrypted::Database>, log: Log) -> Self {
+        Self {
+            store: Store::Encrypted(db),
+            log,
             ..Self::default()
         }
     }
@@ -274,60 +365,50 @@ impl Inbox {
         &self.log.entries
     }
 
-    // Re-read under a separate lock so a second running Ridge never
-    // silently clobbers entries made in the first. On damage or write
-    // failure, stay in memory and leave the original file untouched.
-    fn change(&mut self, apply: impl Fn(&mut Log) -> bool) -> bool {
+    // A user edit succeeds only after commit. An automatic observation
+    // can be retried independently without repeating any provider action.
+    fn commit(&mut self, apply: impl FnOnce(&mut Log) -> bool) -> io::Result<bool> {
         #[cfg(unix)]
-        if let Some(dir) = &self.dir {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let setup = || -> io::Result<_> {
-                let lock = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(dir.join("inbox.lock"))?;
-                lock.try_lock()?;
-                Ok((lock, read(dir)?))
-            };
-            if let Ok((_lock, mut log)) = setup() {
-                let changed = apply(&mut log);
-                if changed {
-                    let mut remaining = 300usize;
-                    log.entries.reverse();
-                    log.entries.retain(|e| {
-                        e.outcome.is_none() || {
-                            let keep = remaining > 0;
-                            remaining = remaining.saturating_sub(1);
-                            keep
-                        }
-                    });
-                    log.entries.reverse();
-                    let write = || -> io::Result<()> {
-                        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-                        let data = serde_json::to_vec(&log)?;
-                        if data.len() > MAX_LOG {
-                            return Err(io::Error::other("inbox full"));
-                        }
-                        tmp.write_all(&data)?;
-                        tmp.as_file().sync_all()?;
-                        tmp.persist(dir.join("inbox.json"))?;
-                        Ok(())
-                    };
-                    if write().is_err() {
-                        self.dir = None;
-                        self.unsaved = true;
-                    }
-                }
-                self.log = log;
-                return changed;
+        let _lock;
+        let mut next = match &self.store {
+            Store::Unavailable => return Err(io::Error::other("log unavailable")),
+            #[cfg(unix)]
+            Store::Legacy(dir) => {
+                _lock = lock(dir)?;
+                read(dir)?
             }
-            self.dir = None;
-            self.unsaved = true;
+            _ => self.log.clone(),
+        };
+        let changed = apply(&mut next);
+        if changed {
+            next.trim();
+            next.validate()?;
+            let bytes = serde_json::to_vec(&next)?;
+            if bytes.len() > MAX_LOG {
+                return Err(io::Error::other("inbox full"));
+            }
+            match &self.store {
+                #[cfg(unix)]
+                Store::Legacy(dir) => {
+                    use std::io::Write;
+                    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                    tmp.write_all(&bytes)?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist(dir.join("inbox.json"))?;
+                }
+                #[cfg(unix)]
+                Store::Encrypted(db) => db.save_log(&self.log, &next)?,
+                _ => {}
+            }
         }
-        apply(&mut self.log)
+        self.log = next;
+        Ok(changed)
+    }
+
+    fn change(&mut self, apply: impl FnOnce(&mut Log) -> bool) -> bool {
+        let result = self.commit(apply);
+        self.unsaved = result.is_err() || !self.pending.is_empty();
+        result.unwrap_or(false)
     }
 
     pub fn edit(&mut self, id: u64, version: u64, change: Change, note: &str) -> bool {
@@ -342,26 +423,62 @@ impl Inbox {
     }
 
     pub fn observe(&mut self, row: &AgentRow) {
-        let Some(update) = &row.source.update else { return };
+        let Some(update) = &row.source.update else {
+            return;
+        };
         if self.seen.insert(row.pane, update.id) == Some(update.id) {
             return;
         }
         if !update.failure && update.summary.decisions.is_empty() {
             return;
         }
-        let session = key(row);
-        self.change(|log| {
-            if update.failure {
-                log.add(Kind::Incident, &session, &row.title, &update.summary.text);
-            }
-            for text in &update.summary.decisions {
-                log.add(Kind::Decision, &session, &row.title, text);
+        if self.pending.len() >= 128 {
+            self.overflow = true;
+            return;
+        }
+        self.pending.push_back(Observation {
+            session: key(row),
+            title: plain(&row.title, 160),
+            update: update.clone(),
+        });
+        self.flush(false);
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.retry.deadline()
+    }
+
+    pub fn flush(&mut self, force: bool) {
+        let now = Instant::now();
+        if self.pending.is_empty() || (!force && !self.retry.due(now)) {
+            return;
+        }
+        let batch = std::mem::take(&mut self.pending);
+        if self.change(|log| {
+            for Observation {
+                session,
+                title,
+                update,
+            } in &batch
+            {
+                if update.failure {
+                    log.add(Kind::Incident, session, title, &update.summary.text);
+                }
+                for text in &update.summary.decisions {
+                    log.add(Kind::Decision, session, title, text);
+                }
             }
             true
-        });
+        }) {
+            self.retry = Default::default();
+        } else {
+            self.pending = batch;
+            self.retry.failed(now);
+        }
     }
 
     pub fn sync(&mut self, rows: &[AgentRow]) {
+        self.flush(false);
         self.deliveries
             .retain(|_, d| d.since.elapsed() < std::time::Duration::from_secs(120));
         if self.seen.len() > rows.len() + 16 {
@@ -380,8 +497,11 @@ impl Inbox {
             return;
         }
         d.result = Some(accepted);
-        if accepted && let Some((id, version, text)) = d.answer.take() {
-            self.edit(id, version, Change::Close, &text);
+        if accepted
+            && let Some((id, version, text)) = d.answer.take()
+            && !self.edit(id, version, Change::Close, &text)
+        {
+            self.deliveries.get_mut(&ticket).unwrap().answer = Some((id, version, text));
         }
     }
 
@@ -409,11 +529,10 @@ pub fn key(row: &AgentRow) -> String {
     format!("local-{run}-{}", row.pane.0)
 }
 
-#[cfg(unix)]
-const MAX_LOG: usize = 4 * 1024 * 1024;
+pub(super) const MAX_LOG: usize = 4 * 1024 * 1024;
 
 #[cfg(unix)]
-fn read(dir: &Path) -> io::Result<Log> {
+pub(super) fn read(dir: &Path) -> io::Result<Log> {
     use std::{
         io::Read,
         os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -430,5 +549,23 @@ fn read(dir: &Path) -> io::Result<Log> {
     if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > MAX_LOG as u64 {
         return Err(io::Error::other("unsafe inbox"));
     }
-    Ok(serde_json::from_reader(file.take(MAX_LOG as u64))?)
+    let log: Log = serde_json::from_reader(file.take(MAX_LOG as u64))?;
+    log.validate()?;
+    Ok(log)
+}
+
+#[cfg(unix)]
+pub(super) fn lock(dir: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join("inbox.lock"))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("unsafe inbox lock"));
+    }
+    file.try_lock()?;
+    Ok(file)
 }

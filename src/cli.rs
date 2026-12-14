@@ -9,6 +9,9 @@ pub fn run(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
         #[cfg(unix)]
         Some("codex") => Some(crate::agent::codex::launch(&args[1..])),
+        #[cfg(unix)]
+        Some("storage") => Some(crate::agent::profile::configure(&args[1..])),
+        Some("--private" | "--unlock") if args.len() == 1 => None,
         Some("hook") => {
             hook();
             // Whatever happened, the agent's hook succeeded.

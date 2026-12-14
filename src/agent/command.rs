@@ -12,6 +12,10 @@ pub enum Message {
 }
 
 pub const USAGE: &str = "usage:
+  ridge storage create [--import]     enable encrypted storage, optionally copying existing data
+  ridge storage backup <new-file>     verify and copy a closed encrypted profile
+  ridge --unlock                      open the existing encrypted profile from a terminal
+  ridge --private                     keep Ridge inbox and session data in memory for this run
   ridge codex [options] [prompt]      open Codex with the Ridge integration
   ridge claude budget [LIMIT_USD [--spent MONTH_TO_DATE_USD] | off]
                                       view or configure a local monthly estimate

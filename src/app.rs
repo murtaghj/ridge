@@ -87,6 +87,7 @@ pub struct App {
     /// The add-on offer has been considered this run (shown or not).
     addon_offer_done: bool,
     /// Last time's agent sessions, and what the sessions file holds.
+    profile: crate::agent::profile::Profile,
     sessions: sessions::Keeper,
     restore_offered: bool,
     /// Output seen per tab when its text was last kept, and when that was.
@@ -179,7 +180,7 @@ fn reply_to_quit(quit: bool) {
 impl App {
     /// `fonts` is the thread started by [`crate::render::glyphs::load_fonts`]
     /// at the top of `main`.
-    pub fn new(proxy: EventLoopProxy<UserEvent>, fonts: JoinHandle<FontSystem>) -> App {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, fonts: JoinHandle<FontSystem>, launch: crate::agent::profile::Launch) -> App {
         let events = EventProxy::new(proxy);
         // Listen for agents' hooks before any pane starts, so every pane
         // is told where to report.
@@ -198,10 +199,9 @@ impl App {
         // What was open last time joins the history before anything can
         // replace it, so "Not now" loses nothing.
         let home = std::env::home_dir();
-        let history = home.as_deref().map(|home| sessions::load_history(&sessions::history_path(home))).unwrap_or_default();
+        let crate::agent::profile::Launch { profile, inbox, startup, history, offer } = launch;
         let mut storage_notice = None;
-        let mut storage_blocked = false;
-        let startup = home.as_deref().ok_or_else(|| std::io::Error::other("home directory missing")).and_then(persistence::load_session);
+        let mut storage_blocked = profile.private();
         let last_time = match startup {
             Ok(loaded) => {
                 if let Some(backup) = loaded.backup {
@@ -224,18 +224,19 @@ impl App {
         // Reopening is offered only when the last run ended badly (and
         // that isn't just another Ridge, still running). Otherwise last
         // time's windows wait in the history, a shortcut away.
-        let alone = !crate::hook_server::another_ridge_is_running();
-        let offer = alone && home.as_deref().is_some_and(sessions::ended_badly);
+        let offer = offer && (!profile.local() || !crate::hook_server::another_ridge_is_running());
         let mut keeper = sessions::Keeper::new(last_time);
+        if !profile.local() { keeper.require_initial_save(); }
         if !offer {
             keeper.answer();
         }
-        if let Some(home) = home.as_deref()
+        if profile.local() && let Some(home) = home.as_deref()
             && let Err(err) = sessions::mark_running(home) {
                 log::warn!("couldn't note that Ridge is running: {err}");
             }
         App {
-            ctx: AppCtx::new(events, fonts),
+            ctx: AppCtx::new(events, fonts, inbox),
+            profile,
             windows: HashMap::new(),
             focus_order: Vec::new(),
             drag: None,
@@ -476,7 +477,7 @@ impl App {
             let texts: Vec<Option<String>> = snap
                 .tabs
                 .iter()
-                .map(|t| t.id.filter(|_| with_text).and_then(|id| sessions::load_scrollback(&self.ctx.home, id)))
+                .map(|t| t.id.filter(|_| with_text).and_then(|id| self.profile.load_text(&self.ctx.home, id)))
                 .collect();
             let target = if std::mem::take(&mut reuse) { Some(from) } else { self.open_window(event_loop, FirstTab::Spawn(None), None) };
             if let Some(window) = target.and_then(|id| self.windows.get_mut(&id)) {
@@ -511,7 +512,7 @@ impl App {
             }
         }
         if self.storage_blocked { return; }
-        if !self.restore_offered && self.sessions.pending().worth_offering() {
+        if !self.restore_offered && self.sessions.awaiting_answer() {
             let (heading, body) = sessions::offer_text(self.sessions.pending());
             // In the frontmost window; if a card is up, try again next turn.
             let front = self.focus_order.first().copied().or_else(|| self.windows.keys().next().copied());
@@ -521,7 +522,7 @@ impl App {
         }
         if let Some(entry) = &self.history_pending {
             if !quitting && !self.history_timer.due(Instant::now()) { return; }
-            match persistence::remember(&self.ctx.home, entry, &mut self.history) {
+            match self.profile.remember(&self.ctx.home, entry, &mut self.history) {
                 Ok(backup) => {
                     self.history_pending = None;
                     self.history_timer = SaveTimer::default();
@@ -532,10 +533,10 @@ impl App {
                 Err(err) => {
                     if !self.history_timer.retrying() {
                         log::warn!("couldn't keep the snapshot history: {err}");
-                        self.storage_notices.push_back(("Session saving delayed", "Ridge will retry saving earlier tabs.\nCheck free space and ~/.config/ridge.", !self.history.is_empty()));
+                        self.storage_notices.push_back(("Session saving delayed", "Ridge will retry saving earlier tabs.\nCheck free space and storage permissions.", !self.history.is_empty()));
                     }
                     self.history_timer.failed(Instant::now());
-                    if !quitting && !self.history_timer.persistently_failing() { return; }
+                    if !self.profile.local() || (!quitting && !self.history_timer.persistently_failing()) { return; }
                     match persistence::preserve_previous(&self.ctx.home) {
                         Ok(path) => {
                             log::warn!("previous session protected in {}", path.display());
@@ -558,8 +559,14 @@ impl App {
         let windows = self.focus_order.iter().filter_map(|id| self.windows.get(id)).map(TermWindow::snapshot).collect();
         let current = sessions::Snapshot { windows };
         if let Some(to_write) = self.sessions.to_save(current, !self.windows.is_empty()) {
-            match sessions::save(&sessions::sessions_path(&self.ctx.home), to_write) {
+            // In an encrypted profile the snapshot and its changed text
+            // become visible together, even when pane IDs are reused.
+            let text: Vec<_> = if self.profile.local() { vec![] } else {
+                self.windows.values().flat_map(|w| w.changed_text(&self.scroll_seen)).collect()
+            };
+            match self.profile.save(&self.ctx.home, to_write, &text) {
                 Ok(()) => {
+                    self.scroll_seen.extend(text.into_iter().map(|(id,n,_)|(id,n)));
                     self.sessions.saved();
                     self.session_timer.written(Instant::now(), Duration::from_secs(1));
                 },
@@ -567,7 +574,7 @@ impl App {
                     self.session_timer.failed(Instant::now());
                     if self.sessions.failed(&err.to_string()) {
                         log::warn!("couldn't save the open sessions: {err}");
-                        self.storage_notices.push_back(("Session saving delayed", "Ridge will retry automatically.\nCheck free space and ~/.config/ridge.", false));
+                        self.storage_notices.push_back(("Session saving delayed", "Ridge will retry automatically.\nCheck free space and storage permissions.", false));
                     }
                 }
             }
@@ -579,17 +586,18 @@ impl App {
 
     /// Keep the latest data before marking the run clean.
     fn quitting(&mut self) {
+        self.ctx.inbox.flush(true);
         self.keep_scrollback(true);
         if !self.storage_blocked && self.history_pending.is_none() && !self.session_timer.retrying() && !self.scroll_timer.retrying()
-            && !crate::hook_server::another_ridge_is_running() {
-            sessions::mark_clean(&self.ctx.home);
+            && (!self.profile.local() || !crate::hook_server::another_ridge_is_running()) {
+            self.profile.clean(&self.ctx.home);
         }
     }
 
     fn keep_scrollback(&mut self, now: bool) {
         const EVERY: Duration = Duration::from_secs(10);
         // Last time's text is still wanted until the offer is answered.
-        if self.storage_blocked || self.sessions.pending().worth_offering() || self.windows.is_empty() {
+        if self.storage_blocked || self.sessions.awaiting_answer() || self.windows.is_empty() {
             return;
         }
         if now {
@@ -612,18 +620,17 @@ impl App {
         if changed.is_empty() && !self.scroll_timer.retrying() {
             return;
         }
-        if let Err(err) = persistence::write_scrollback(&self.ctx.home, &mut self.scroll_seen, changed) {
+        let open: Vec<u64> = self.windows.values().flat_map(TermWindow::pane_ids).map(|id| id.0).collect();
+        if let Err(err) = self.profile.write_text(&self.ctx.home, &mut self.scroll_seen, changed, &open) {
             if !self.scroll_timer.retrying() {
                 log::warn!("couldn't keep a tab's text: {err}");
-                self.storage_notices.push_back(("Scrollback saving delayed", "Ridge will retry automatically.\nCheck free space and ~/.config/ridge.", false));
+                self.storage_notices.push_back(("Scrollback saving delayed", "Ridge will retry automatically.\nCheck free space and storage permissions.", false));
             }
             self.scroll_timer.failed(Instant::now());
             return;
         }
         self.scroll_timer.written(Instant::now(), EVERY);
-        let open: Vec<u64> = self.windows.values().flat_map(TermWindow::pane_ids).map(|id| id.0).collect();
         self.scroll_seen.retain(|id, _| open.contains(&id.0));
-        sessions::prune_scrollback(&self.ctx.home, &open);
     }
 
     /// Push the app-wide numbers to every strip and refresh open lists.
@@ -804,8 +811,12 @@ impl App {
                 };
             },
             WindowOutcome::Notify { pane, title, body } => {
-                let (title, body) = notification_text(&title, Some(&body));
-                log::info!("needs you: {title}: {body}");
+                let (title, body) = if self.profile.local() {
+                    notification_text(&title, Some(&body))
+                } else {
+                    notification_text("Ridge", None)
+                };
+                log::info!("needs you: {title}");
                 crate::platform::macos_notify::post(pane, &title, &body);
             },
             WindowOutcome::Quit => {
@@ -898,7 +909,7 @@ impl ApplicationHandler<UserEvent> for App {
         let grant = self.windows.values().any(TermWindow::needs_you_open)
             .then(|| self.windows.values().filter_map(|w| w.next_grant_change(now)).min()).flatten();
         let next = self.windows.values().filter_map(|w| w.next_wake(now))
-            .chain(linger).chain(grant)
+            .chain(linger).chain(grant).chain(self.ctx.inbox.deadline())
             .chain(self.history_timer.deadline()).chain(self.session_timer.deadline()).chain(self.scroll_timer.deadline()).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

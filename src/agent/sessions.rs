@@ -481,6 +481,7 @@ pub fn history_offer_text(entry: &HistoryEntry, now: u64, index: usize, total: u
 pub struct Keeper {
     /// Last time's sessions, until the user answers the offer.
     pending: Snapshot,
+    include_single_pane: bool,
     /// What the file is known to hold.
     saved: Snapshot,
     /// What was last handed out to write, not yet known to have landed.
@@ -493,6 +494,17 @@ impl Keeper {
     /// Start from what the file held at launch.
     pub fn new(loaded: Snapshot) -> Keeper {
         Keeper { pending: loaded.clone(), saved: loaded, ..Keeper::default() }
+    }
+
+    /// Pane IDs restart at launch. Rebind encrypted scrollback even
+    /// when the new window layout exactly matches the previous one.
+    pub(crate) fn require_initial_save(&mut self) {
+        self.saved = Snapshot::default();
+        self.include_single_pane = true;
+    }
+
+    pub(crate) fn awaiting_answer(&self) -> bool {
+        self.pending.worth_offering() || (self.include_single_pane && !self.pending.windows.is_empty())
     }
 
     /// Last time's snapshot, while the offer is unanswered (empty after).
@@ -511,7 +523,7 @@ impl Keeper {
         if current == self.saved {
             self.last_error = None;
         }
-        if self.pending.worth_offering() || !any_windows || current == self.saved {
+        if self.awaiting_answer() || !any_windows || current == self.saved {
             return None;
         }
         self.offered = current;
@@ -836,6 +848,18 @@ mod tests {
         assert_eq!(load(&path), Snapshot::default());
         save(&path, &two_windows()).unwrap();
         assert_eq!(load(&path), two_windows());
+    }
+
+    #[test]
+    fn encrypted_restore_preserves_a_single_pane_until_answered_and_always_rebinds_text() {
+        let snap = Snapshot { windows: vec![WindowSnap { tabs: vec![shell("/tmp")], ..Default::default() }] };
+        let mut keeper=Keeper::new(snap.clone());
+        keeper.require_initial_save();
+        assert!(keeper.awaiting_answer());
+        assert!(keeper.to_save(snap.clone(),true).is_none());
+        assert_eq!(keeper.answer(),snap);
+        assert!(!keeper.awaiting_answer());
+        assert_eq!(keeper.to_save(snap.clone(),true),Some(&snap));
     }
 
     #[test]

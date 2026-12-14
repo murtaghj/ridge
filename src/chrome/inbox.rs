@@ -27,6 +27,7 @@ pub struct Nav {
     pub decisions: usize,
     pub incidents: usize,
     pub unsaved: bool,
+    pub overflow: bool,
     pub empty: bool,
 }
 
@@ -255,7 +256,8 @@ impl Card {
 /// direct delivery only while the turn that asked it is still current.
 pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
     let mut nav = Nav {
-        unsaved: inbox.unsaved,
+        unsaved: inbox.unsaved || inbox.overflow,
+        overflow: inbox.overflow,
         ..Nav::default()
     };
     let mut cards = Vec::new();
@@ -269,7 +271,7 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
             .or_insert(Some(row));
     }
     let mut entries: Vec<_> = inbox.records().iter().collect();
-    entries.sort_by_key(|e| std::cmp::Reverse((e.at, e.id)));
+    entries.sort_by_key(|e| std::cmp::Reverse((e.at, e.resolution, e.id)));
     for record in entries {
         if record.outcome.is_none() {
             match record.kind {

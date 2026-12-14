@@ -550,3 +550,49 @@ pub fn install_menu() {
     }
     log::debug!("menu bar installed");
 }
+
+/// Finder launches have no controlling terminal. Never open a pane (or
+/// start a hook listener) before a native secure field has been accepted.
+pub(crate) fn unlock_profile<T>(unlock: impl Fn(&str) -> std::io::Result<T>) -> std::io::Result<T> {
+    use objc2_foundation::NSString;
+    let mtm = MainThreadMarker::new().expect("unlock on main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    let mut failed = false;
+    let mut message = String::from("Enter your Ridge passphrase to open your encrypted inbox and sessions.");
+    loop {
+        // SAFETY: standard NSAlert and NSSecureTextField selectors on the
+        // main thread. All AppKit objects stay within this autorelease pool.
+        let pass = objc2::rc::autoreleasepool(|_| unsafe {
+            let _: () = msg_send![&app, activateIgnoringOtherApps: true];
+            let alert: Retained<AnyObject> = msg_send_id![class!(NSAlert), new];
+            let _: () = msg_send![&alert, setMessageText: ns_string!("Unlock Ridge")];
+            let _: () = msg_send![&alert, setInformativeText: &*NSString::from_str(&message)];
+            if failed {
+                let _: *mut AnyObject = msg_send![&alert, addButtonWithTitle: ns_string!("Quit")];
+                let _: isize = msg_send![&alert, runModal];
+                return None;
+            }
+            let _: *mut AnyObject = msg_send![&alert, addButtonWithTitle: ns_string!("Unlock")];
+            let _: *mut AnyObject = msg_send![&alert, addButtonWithTitle: ns_string!("Quit")];
+            let rect = CGRect::new(CGPoint::new(0., 0.), CGSize::new(300., 24.));
+            let field: Retained<AnyObject> = msg_send_id![msg_send_id![class!(NSSecureTextField), alloc], initWithFrame: rect];
+            let _: () = msg_send![&alert, setAccessoryView: &*field];
+            let window: *mut AnyObject = msg_send![&alert, window];
+            let _: () = msg_send![window, setInitialFirstResponder: &*field];
+            let button: isize = msg_send![&alert, runModal];
+            if button != 1000 { return None; }
+            let text: Retained<NSString> = msg_send_id![&field, stringValue];
+            let value = zeroize::Zeroizing::new(text.to_string());
+            let _: () = msg_send![&field, setStringValue: ns_string!("")];
+            Some(value)
+        });
+        let Some(pass) = pass else { return Err(std::io::Error::other("Ridge remains locked.")); };
+        match unlock(&pass) {
+            Ok(value) => return Ok(value),
+            Err(err) => {
+                failed = err.kind() != std::io::ErrorKind::InvalidInput;
+                message = err.to_string();
+            }
+        }
+    }
+}

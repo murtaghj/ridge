@@ -110,11 +110,11 @@ pub struct AppCtx {
 
 impl AppCtx {
     /// `fonts_loading` is the thread `main` started at launch.
-    pub fn new(proxy: EventProxy, fonts_loading: JoinHandle<FontSystem>) -> AppCtx {
+    pub fn new(proxy: EventProxy, fonts_loading: JoinHandle<FontSystem>, inbox: crate::agent::inbox::Inbox) -> AppCtx {
         AppCtx {
             proxy,
             theme: Theme::dark(),
-            inbox: crate::agent::inbox::Inbox::open(&std::env::home_dir().unwrap_or_default()),
+            inbox,
             last_look: Default::default(),
             home: std::env::home_dir().unwrap_or_default(),
             gpu: None,
@@ -663,7 +663,12 @@ impl TermWindow {
             && let Some(id) = edit.card.update
         {
             let result = app.inbox.deliveries.get(&id).and_then(|d| d.result);
-            if result == Some(true) {
+            if app.inbox.deliveries.get(&id).is_some_and(|d| d.recording_failed()) {
+                edit.pending = false;
+                edit.action = crate::chrome::inbox::Action::Record;
+                edit.warning = Some("Codex accepted your reply. Save the answer here to retry recording only.");
+                self.window.request_redraw();
+            } else if result == Some(true) {
                 menu.editor = None;
                 menu.invalidate_frame();
                 self.window.request_redraw();
@@ -1449,7 +1454,11 @@ impl TermWindow {
                     if app.inbox.edit(r.id, r.version, Change::Close, &edit.draft) {
                         cancel = true;
                     } else {
-                        edit.warning = Some("The log changed. Close this draft and check the latest entry.");
+                        edit.warning = Some(if app.inbox.unsaved {
+                            "Answer not saved. Try saving again. Your draft is still here."
+                        } else {
+                            "The log changed. Close this draft and check the latest entry."
+                        });
                     }
                 }
             }

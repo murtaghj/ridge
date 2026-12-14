@@ -48,7 +48,7 @@ pub fn load_session(home: &Path) -> io::Result<Startup> {
     })
 }
 
-fn valid_snapshot(value: &serde_json::Value) -> bool {
+pub(super) fn valid_snapshot(value: &serde_json::Value) -> bool {
     value
         .get("windows")
         .and_then(|w| w.as_array())

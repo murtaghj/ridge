@@ -841,7 +841,7 @@ pub fn draw_needs_you(
                     line(
                         cache,
                         s,
-                        &[run("Local log unavailable  ·  changes only kept for this run", palette::waiting(), 500)],
+                        &[run(if nav.overflow { "Log queue full · some updates were missed. Check the tabs." } else { "Log not saved · retry edits. Automatic updates will retry." }, palette::waiting(), 500)],
                         by,
                         rect.x,
                         rect.y + rect.h - 16.0,

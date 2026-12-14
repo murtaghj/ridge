@@ -45,4 +45,8 @@ objc2-foundation = { version = "0.2.2", features = ["NSGeometry", "NSString", "N
 
 [target."cfg(unix)".dependencies]
 tempfile = "3"
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher", "fallible_uint"] }
+zeroize = "1"
+unicode-normalization = "0.1"
+rpassword = "7"
 tungstenite = "0.30"

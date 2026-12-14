@@ -17,6 +17,32 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+## Exercise encrypted storage
+
+For the isolated command-line checks on macOS or Linux, build the binary and
+run the storage test from the repository root.
+
+```sh
+cargo build --locked --bin ridge
+python3 scripts/smoke-storage.py target/debug/ridge
+```
+
+The script uses a fresh home and a controlling pseudoterminal. It checks
+that echo is disabled, interrupts an import, retries it, rejects duplicate
+creation, tries a bad passphrase and a launch without a terminal, and
+compares a verified backup with the original. The Rust tests also kill a
+writer inside a transaction and reopen the database, check rollback on
+failed writes and exercise a restore into an empty directory.
+
+For hands-on Finder testing, use a separate macOS test account or a test
+bundle that enforces its own temporary home on every launch. A tool that
+attaches to an application can relaunch it after Quit without the environment
+from the original terminal. Never create a profile in a personal test run.
+Use a synthetic incident, quit, enter a wrong passphrase, unlock, and check
+the incident appears once in **Needs You**. Repeat after a crash with
+two tabs. Restore and crash once more to check that each tab gets its own
+scrollback. Check that private mode leaves both profiles unchanged.
+
 ## Test the installed Codex CLI
 
 With Codex CLI on PATH, include the interactive test by putting

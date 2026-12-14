@@ -19,4 +19,5 @@ if [[ "${1:-}" == "--codex" ]]; then
 fi
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo build --locked --offline --release --bin ridge --example strip_snapshot
+python3 scripts/smoke-storage.py target/release/ridge
 python3 scripts/smoke-macos.py "$@"

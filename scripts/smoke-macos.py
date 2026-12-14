@@ -60,7 +60,7 @@ def scratch_socket(home, pid):
 
 
 @contextlib.contextmanager
-def instance(exe, home):
+def instance(exe, home, *flags):
     home.mkdir(exist_ok=True)
     shell = home / "stand-in"
     shell.write_text(STAND_IN)
@@ -69,7 +69,7 @@ def instance(exe, home):
                PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", RUST_LOG="ridge=info")
     log = home / "app.log"
     with log.open("w") as output:
-        process = subprocess.Popen([exe], cwd=home, env=env, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen([exe, *flags], cwd=home, env=env, stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT)
         try:
             socket = scratch_socket(home, process.pid)
@@ -110,6 +110,22 @@ def instance(exe, home):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+
+
+def private_run(exe, home):
+    config = home / ".config/ridge"
+    config.mkdir(parents=True)
+    snapshot = config / "sessions.json"
+    snapshot.write_bytes(b"private test should never read or repair this")
+    with instance(exe, home, "--private") as (process, log, ready, cli):
+        cli(1, "status", "failed", "QA private canary 7193")
+        cli(1, "tab", "new", "--dir", str(home))
+        wait_for(process, lambda: ready(2))
+        assert "QA private canary" not in log.read_text()
+        assert not (home / "Library/Application Support/Ridge/inbox.json").exists()
+        assert sorted(config.iterdir()) == [snapshot]
+        assert snapshot.read_bytes() == b"private test should never read or repair this"
+    print("PASS  private run leaves normal sessions and inbox untouched", flush=True)
 
 
 def recovery(exe, home):
@@ -187,8 +203,8 @@ def silent_named_tab(exe, home):
         wait_for(p, lambda: ready(2))
         client = cli(2, "ask", "Check the icons?", "Ready", "Later", wait=False)
         try:
-            wait_for(p, lambda: "Check the icons?" in log.read_text())
-            assert "needs you: Design: Check the icons?" in log.read_text()
+            wait_for(p, lambda: "needs you: Design" in log.read_text())
+            assert "Check the icons?" not in log.read_text()
         finally:
             cli(2, "status", "clear")
             client.wait(timeout=5)
@@ -320,10 +336,15 @@ def main():
         exe = bundle / "MacOS/ridgeqa"
         exe.parent.mkdir(parents=True)
         shutil.copy2(source, exe)
+        # Keep even a LaunchServices relaunch away from the real user home.
+        fallback = root / "relaunch"
+        fallback.mkdir(mode=0o700)
         (bundle / "Info.plist").write_bytes(plistlib.dumps(dict(
             CFBundleIdentifier="local.ridge.beta.check", CFBundleName="Ridge QA",
+            LSEnvironment={"HOME": str(fallback), "SHELL": "/usr/bin/false"},
             CFBundleExecutable=exe.name, CFBundlePackageType="APPL", NSHighResolutionCapable=True,
         )))
+        private_run(exe, root / "private")
         recovery(exe, root / "recovery")
         retry(exe, root / "retry")
         earlier_tabs(exe, root / "history-retry", False)

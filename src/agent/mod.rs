@@ -13,6 +13,9 @@ pub mod detect;
 pub mod grants;
 pub mod hooks;
 pub mod inbox;
+#[cfg(unix)]
+mod encrypted;
+pub mod profile;
 pub mod persistence;
 pub mod sessions;
 pub mod osc;

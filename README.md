@@ -36,7 +36,7 @@ The bundle script signs the app locally.
 ### Fedora Linux
 
 ```sh
-sudo dnf install gcc wayland-devel libxkbcommon-devel fontconfig-devel
+sudo dnf install gcc wayland-devel libxkbcommon-devel fontconfig-devel openssl-devel
 cargo run --locked --release
 ```
 
@@ -188,11 +188,64 @@ report a failure for Ridge to know about it.
 Message previews stay in memory. The local log contains decision text,
 failure reasons, tab titles, conversation identifiers, timestamps and any
 answers or notes you record. It retains open items and up to 300 closed
-items in a private, unencrypted JSON file. On macOS the file is
+items. By default this is a private, unencrypted JSON file. On macOS the file is
 `~/Library/Application Support/Ridge/inbox.json`. Linux uses
 `~/.local/share/ridge/inbox.json`. Keep secrets out of decision and
 failure text. Close all Ridge instances before removing the file to
-clear the log.
+clear the unencrypted log.
+
+### Encrypted storage preview
+
+This is opt-in. Ridge can keep its decisions, incidents, answers, session
+snapshots, last five layouts and saved terminal scrollback in one SQLCipher
+database. The app asks for a passphrase on each launch. Keep it in your
+password manager. **There is no passphrase reset.** Only one process can
+open the encrypted profile at a time. Multiple windows in that process work
+as usual.
+
+Quit all Ridge windows, then run one setup command in another terminal.
+Use the binary from this build, for example `target/release/ridge` after
+`cargo build --release --locked`.
+
+- `ridge storage create --import` copies the current inbox, session, history
+  and scrollback for the saved plain terminal tabs into a new encrypted profile.
+- `ridge storage create` starts with an empty encrypted profile. Import is
+  only available during creation.
+- `ridge --unlock` opens the encrypted profile from a terminal. A normal
+  launch detects it too. On macOS, opening the app from Finder presents a
+  secure password field. On Linux, use a terminal for unlock.
+- `ridge --private` skips loading and saving the inbox, history, sessions
+  and scrollback for this run, even if an encrypted profile exists.
+
+Setup validates the copied data before activating it. **Old files, recovery
+folders and previous backups remain unencrypted.** Earlier Ridge builds
+still use them. Avoid running older builds during or after migration.
+A failed unlock leaves the profile locked. Do not remove the database to
+reset a passphrase.
+
+Save backups to a local filesystem that supports owner-only permissions
+and directory sync. For a network drive or removable storage without those
+features, create the backup locally first and transfer the verified copy.
+A live database copied by a sync or backup service may be incomplete.
+
+After quitting Ridge, run `ridge storage backup /path/to/new-backup.db`.
+Ridge verifies the encrypted copy before publishing it and refuses to
+overwrite an existing destination. Test your backups. To restore, keep
+Ridge closed, preserve the entire current `encrypted` directory separately,
+then place the verified backup in a fresh, owner-only `encrypted` directory
+as `ridge.db` (directory mode 0700, file mode 0600). Never reuse an old
+journal or copy a backup over the active database. Leave the
+`encrypted.enabled` marker in place. The parent directory is
+`~/Library/Application Support/Ridge` on Mac and `~/.local/share/ridge` on Linux.
+Unlock with the passphrase used for that backup. Ridge accepts an older valid
+copy without detecting rollback. Check its date before restoring. Removing
+both the marker and the database returns future launches to unencrypted storage.
+
+This protects Ridge's stored records at rest. It does not isolate a running
+agent or cover shell history, provider transcripts, the clipboard, the
+separate budget tracker, OS logs or other applications. Notifications omit
+message content in encrypted and private runs. No agent gains a new API
+for reading these records.
 
 ### Codex
 
@@ -465,6 +518,9 @@ effect the next time Claude Code starts. To be offered it again after "Not
 now", delete `~/.config/ridge/claude-addon-declined`.
 
 ### Reopening where you left off
+
+The file paths and recovery folders below apply to default storage.
+[Encrypted storage](#encrypted-storage-preview) keeps this state in its database.
 
 Ridge keeps a snapshot of what is open (`~/.config/ridge/sessions.json`):
 every window, its tabs in order, each tab's folder, and what was running in

@@ -288,3 +288,71 @@ fn reopening_a_decision_keeps_its_previous_answer_in_history() {
     assert_eq!(cards(&view(&inbox, &[], View::Decisions)), 1);
     assert_eq!(inbox.records()[0].outcome.as_deref(), Some("Blue"));
 }
+
+#[cfg(unix)]
+#[test]
+fn locked_inbox_retries_capture_but_never_repeats_a_codex_delivery() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mut inbox = Inbox::open(home.path());
+    inbox.pin("codex-alpha", "Release", "Proceed?");
+    let path = if cfg!(target_os = "macos") {
+        "Library/Application Support/Ridge"
+    } else {
+        ".local/share/ridge"
+    };
+    let lock = std::fs::File::open(home.path().join(path).join("inbox.lock")).unwrap();
+    lock.lock().unwrap();
+    let first = row(&claude("DECISION: first?"));
+    inbox.observe(&first);
+    inbox.observe(&first);
+    inbox.observe(&row(&claude("DECISION: second?")));
+    assert!(inbox.unsaved && inbox.deadline().is_some());
+    assert_eq!(inbox.records().len(), 1);
+    inbox.deliveries.insert(
+        9,
+        Delivery {
+            pane: PaneId(8),
+            since: Instant::now(),
+            result: None,
+            session: "codex-alpha".into(),
+            answer: Some((1, 1, "Proceed".into())),
+        },
+    );
+    inbox.received(9, PaneId(8), "codex-alpha", true);
+    assert!(inbox.deliveries[&9].recording_failed());
+    assert!(inbox.records()[0].outcome.is_none());
+    drop(lock);
+    inbox.flush(true);
+    assert!(!inbox.unsaved && inbox.deadline().is_none());
+    inbox.received(9, PaneId(8), "codex-alpha", true);
+    assert!(inbox.records()[0].outcome.is_none());
+    assert!(inbox.edit(1, 1, Change::Close, "Proceed"));
+    let reopened = Inbox::open(home.path());
+    assert_eq!(reopened.records().len(), 3);
+    assert_eq!(reopened.attention(), 2);
+    assert_eq!(
+        reopened.records().first().unwrap().outcome.as_deref(),
+        Some("Proceed")
+    );
+}
+
+#[test]
+fn retention_keeps_a_just_answered_old_decision_and_all_pending_questions() {
+    let mut inbox = Inbox::default();
+    inbox.pin("alpha", "title", "old");
+    inbox.pin("alpha", "title", "unanswered");
+    for id in 3..=302 {
+        inbox.pin("alpha", "title", &format!("question {id}"));
+        assert!(inbox.edit(id, 1, Change::Close, "resolved"));
+    }
+    assert!(inbox.edit(1, 1, Change::Close, "today"));
+    assert_eq!(inbox.records().len(), 301);
+    assert_eq!(inbox.attention(), 1);
+    assert!(
+        inbox
+            .records()
+            .iter()
+            .any(|r| r.id == 1 && r.outcome.as_deref() == Some("today"))
+    );
+    assert!(!inbox.records().iter().any(|r| r.id == 3));
+}

@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-fn check_directory(path: &Path, forbidden: u32) -> io::Result<()> {
+pub(super) fn check_directory(path: &Path, forbidden: u32) -> io::Result<()> {
     let meta = path.symlink_metadata()?;
     // SAFETY: geteuid has no arguments or preconditions.
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & forbidden != 0 {
@@ -14,7 +14,7 @@ fn check_directory(path: &Path, forbidden: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn create_directory(path: &Path, forbidden: u32) -> io::Result<()> {
+pub(super) fn create_directory(path: &Path, forbidden: u32) -> io::Result<()> {
     if let Err(err) = fs::DirBuilder::new().mode(0o700).create(path)
         && err.kind() != io::ErrorKind::AlreadyExists
     {
