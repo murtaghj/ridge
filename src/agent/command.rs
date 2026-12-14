@@ -13,6 +13,8 @@ pub enum Message {
 
 pub const USAGE: &str = "usage:
   ridge codex [options] [prompt]      open Codex with the Ridge integration
+  ridge claude budget [LIMIT_USD [--spent MONTH_TO_DATE_USD] | off]
+                                      view or configure a local monthly estimate
   ridge notify <text>                 say this tab needs you
   ridge status working                show the tab as working
   ridge status done                   show it as finished

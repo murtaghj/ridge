@@ -3,6 +3,8 @@
 
 pub mod answers;
 pub mod board;
+#[cfg(unix)]
+pub mod budget;
 pub mod claude_addon;
 #[cfg(unix)]
 pub mod codex;

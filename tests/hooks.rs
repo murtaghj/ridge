@@ -270,6 +270,60 @@ fn ridge_claude_installs_reports_and_uninstalls() {
     assert!(!ok && text.contains("install"), "{text}");
 }
 
+#[test]
+fn monthly_budget_is_personal_and_resumed_sessions_only_contribute_new_costs() {
+    let (proxy, rx) = EventProxy::channel();
+    let (_dir, server) = listen(proxy);
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ridge")).env_clear().env("HOME", home.path())
+            .args(["claude", "budget"]).args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert!(!run(&["-100"]).0);
+    let (ok, summary) = run(&["10000", "--spent", "6200"]);
+    assert!(ok && summary.contains("$6,200") && summary.contains("$10,000"), "{summary}");
+    let report = |id: &str, cost: f64, profile: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ridge")).arg("statusline")
+            .env_clear().env("HOME", home.path()).env("CLAUDE_CONFIG_DIR", profile)
+            .envs(pane_env(server.path(), PaneId(4)))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let data = serde_json::json!({"session_id":id,"cost":{"total_cost_usd":cost}});
+        cmd.stdin.take().unwrap().write_all(data.to_string().as_bytes()).unwrap();
+        let out = cmd.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty());
+        let Ok(UserEvent::Pane { event: PaneEvent::HookUsage(usage), .. }) = rx.recv_timeout(Duration::from_secs(3)) else {
+            panic!("missing status line report");
+        };
+        usage
+    };
+    let first = report("first", 30.0, "");
+    report("first", 40.0, "");
+    report("second", 0.0, "");
+    report("second", 5.5, "");
+    report("first", 32.0, ""); // stale
+    report("first", 40.0, ""); // duplicate
+    let work = home.path().join("work");
+    let setup = Command::new(env!("CARGO_BIN_EXE_ridge")).env_clear().env("HOME", home.path())
+        .env("CLAUDE_CONFIG_DIR", &work).args(["claude", "budget", "500", "--spent", "100"]).output().unwrap();
+    assert!(setup.status.success());
+    let second = report("first", 40.0, work.to_str().unwrap());
+    report("first", 53.0, work.to_str().unwrap());
+    let mut snapshot = ridge::agent::budget::Snapshot::default();
+    let current = |s: &mut ridge::agent::budget::Snapshot, tabs: &[ridge::agent::usage::Usage]| {
+        s.get(home.path(), tabs).and_then(|b| b.used_usd)
+    };
+    assert_eq!(current(&mut snapshot, std::slice::from_ref(&first)), Some(6215.5));
+    assert_eq!(current(&mut snapshot, std::slice::from_ref(&second)), Some(113.0));
+    assert_eq!(current(&mut snapshot, &[first, second]), None);
+    let text = run(&[]).1;
+    assert!(text.contains("$6,215.50") && text.contains("$3,784.50 left"), "{text}");
+    assert!(run(&["8000"]).1.contains("$1,784.50 left"));
+    assert!(run(&["8000", "--spent", "7000"]).1.contains("$1,000 left"));
+    assert!(run(&["off"]).0);
+    assert!(!run(&[]).1.contains("$7,000"));
+}
+
 fn ridge(server: &HookServer, pane: u64, args: &[&str]) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_ridge"))
         .args(args)

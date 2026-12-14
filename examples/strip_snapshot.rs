@@ -7,6 +7,7 @@
 //! `-`. `card` adds the close-confirmation card and a taller window.
 //! `working` as the last argument shows agents working in the strip alone.
 //! `RIDGE_SNAPSHOT_TIP=tab:N|count|cup` shows that thing's tooltip.
+//! `RIDGE_SNAPSHOT_BUDGET=1` adds a simulated Claude monthly budget to the agents view.
 //! `RIDGE_SNAPSHOT_WAITING=N` sets the badge count. `RIDGE_SNAPSHOT_PINNED=1` pins the cup.
 
 use std::fs::File;
@@ -230,7 +231,22 @@ fn main() {
             Ok("permission") => vec![rows[0].clone()],
             _ => rows.to_vec(),
         };
-        let mut menu = NeedsYouMenu::new(ridge::chrome::needs_you::with_plan(list_items(&rows), Some(if mixed {
+        let mut menu = NeedsYouMenu::new(ridge::chrome::needs_you::with_plan(list_items(&rows), Some(if std::env::var_os("RIDGE_SNAPSHOT_BUDGET").is_some() {
+            use ridge::agent::usage::{account_view, Limit, Period, SpendLimit, Usage};
+            let claude = Usage {
+                spend_limit: Some(SpendLimit {
+                    used_percentage: 63.5, resets_at: 17 * 86400, used_usd: Some(6350.0),
+                    limit_usd: Some(10000.0), period: Some(Period::Monthly),
+                }),
+                ..Usage::default()
+            };
+            let codex = mixed.then(|| Usage {
+                five_hour: Some(Limit { used_pct: 36, resets_at: Some(2700) }),
+                seven_day: Some(Limit { used_pct: 12, resets_at: Some(600000) }),
+                ..Usage::default()
+            });
+            account_view(Some(&claude), codex.as_ref(), &[], 0).unwrap()
+        } else if mixed {
             use ridge::agent::usage::{account_view, Limit, Usage};
             let used = |pct| Usage {
                 five_hour: Some(Limit { used_pct: pct, resets_at: Some(2700) }),
@@ -242,8 +258,8 @@ fn main() {
             ridge::agent::usage::PlanView::Spend("3 sessions, $12.40".to_string())
         } else {
             ridge::agent::usage::PlanView::Limits(vec![
-                ridge::agent::usage::Meter { label: "5-hour", used_pct: 74, note: Some("resets in 48m".to_string()) },
-                ridge::agent::usage::Meter { label: "Week", used_pct: 2, note: Some("resets in 6d".to_string()) },
+                ridge::agent::usage::Meter { label: "5-hour", used_pct: 74.0, note: Some("resets in 48m".to_string()) },
+                ridge::agent::usage::Meter { label: "Week", used_pct: 2.0, note: Some("resets in 6d".to_string()) },
             ])
         })));
         let anchor = layout.count.right();

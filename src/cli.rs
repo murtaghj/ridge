@@ -18,7 +18,7 @@ pub fn run(args: &[String]) -> Option<i32> {
             statusline();
             Some(0)
         },
-        Some("claude") => Some(claude(args.get(1).map(String::as_str))),
+        Some("claude") => Some(claude(&args[1..])),
         Some("notify" | "status" | "ask" | "tab") => Some(tell(args)),
         Some("help" | "--help" | "-h") => {
             println!("{}", crate::agent::command::USAGE);
@@ -132,14 +132,16 @@ fn ask_failure(why: &std::io::Error) -> String {
 }
 
 /// `ridge claude install | uninstall | status`: the Claude Code add-on.
-fn claude(action: Option<&str>) -> i32 {
+fn claude(args: &[String]) -> i32 {
     use crate::agent::claude_addon::{backup_path, install_file, installed_in_file, uninstall_file};
     let Some(home) = std::env::home_dir() else {
         eprintln!("ridge: can't find your home folder");
         return 1;
     };
     let path = crate::agent::claude_addon::user_settings_path(&home);
-    let result = match action {
+    let result = match args.first().map(String::as_str) {
+        #[cfg(unix)]
+        Some("budget") => crate::agent::budget::command(&home, &args[1..]).map(|text| println!("{text}")),
         Some("install") => install_file(&path).and_then(|()| crate::agent::claude_addon::record_version(&home)).map(|()| {
             println!("Installed version {} of the Ridge add-on in {}.", crate::agent::claude_addon::VERSION, path.display());
             if backup_path(&path).exists() {
@@ -161,7 +163,7 @@ fn claude(action: Option<&str>) -> i32 {
             println!("The Ridge add-on is {state} ({}).", path.display());
             Ok(())
         },
-        _ => Err("usage: ridge claude install | uninstall | status".to_string()),
+        _ => Err("usage: ridge claude install | uninstall | status | budget".to_string()),
     };
     match result {
         Ok(()) => 0,
@@ -185,7 +187,14 @@ fn statusline() {
         if std::io::stdin().take(crate::hook_server::MAX_MESSAGE * 4).read_to_string(&mut json).is_err() {
             return;
         }
-        if let Some(small) = crate::agent::usage::compact_statusline(&json) {
+        let home = std::env::home_dir();
+        let profile = home.as_deref().map(crate::agent::budget::profile);
+        if let Some(small) = crate::agent::usage::compact_statusline_for(&json, profile) {
+            // This short-lived helper owns the file lock, never the UI thread.
+            if let Some(home) = home
+                && let Err(err) = crate::agent::budget::record(&home, &small) {
+                    log::warn!("could not update Claude budget: {err}");
+                }
             let _ = crate::hook_server::send(std::path::Path::new(&socket), &pane, &small);
         }
     }

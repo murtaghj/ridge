@@ -100,8 +100,9 @@ pub struct App {
     /// Snapshots of earlier runs, newest first, and the one being shown.
     history: Vec<sessions::HistoryEntry>,
     history_at: usize,
-    /// The newest report of the plan's limits, from any tab.
-    plan: Option<crate::agent::usage::Usage>,
+    /// Cached while Needs You is open, invalidated by status-line updates.
+    #[cfg(unix)]
+    local_budget: crate::agent::budget::Snapshot,
     /// Where agents' hooks report; kept so the socket lives as long as Ridge.
     #[cfg(unix)]
     _hooks: Option<crate::hook_server::HookServer>,
@@ -246,7 +247,8 @@ impl App {
             sessions: keeper,
             history,
             history_at: 0,
-            plan: None,
+            #[cfg(unix)]
+            local_budget: Default::default(),
             restore_offered: !offer,
             scroll_seen: HashMap::new(),
             scroll_timer: SaveTimer::default(),
@@ -422,14 +424,21 @@ impl App {
         }
     }
 
-    /// The plan's usage in a line: its limits where it has them, else
-    /// what the open sessions have spent.
-    fn plan_text(&self) -> Option<crate::agent::usage::PlanView> {
+    /// Consider only reports still attached to an open Claude pane.
+    fn plan_text(&mut self) -> Option<crate::agent::usage::PlanView> {
         use crate::agent::usage;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let sessions: Vec<_> = self.windows.values().flat_map(TermWindow::claude_usages).collect();
+        let reports = || self.windows.values().flat_map(TermWindow::claude_usages);
+        let has_budget = |u: &usage::Usage| u.spend_limit.is_some_and(|b| b.resets_at > now);
+        let claude = reports().filter(|(_, u)| usage::has_limits(u) || has_budget(u))
+            .max_by_key(|(when, u)| (has_budget(u), *when)).map(|(_, u)| u);
+        let sessions: Vec<_> = reports().map(|(_, u)| u.clone()).collect();
         let codex = usage::shared_limits(self.windows.values().flat_map(TermWindow::codex_usages));
-        usage::account_view(self.plan.as_ref(), codex, &sessions, now)
+        #[cfg(unix)]
+        let local = self.local_budget.get(&self.ctx.home, &sessions);
+        #[cfg(not(unix))]
+        let local = None;
+        usage::account_view_with_budget(claude, codex, &sessions, local, now)
     }
 
     /// A menu item: the front window runs it. With no window left, the
@@ -680,6 +689,8 @@ impl App {
                 self.drop_dragged(event_loop, moving, pane, global);
             },
             WindowOutcome::OpenNeedsYou => {
+                #[cfg(unix)]
+                { self.local_budget = Default::default(); }
                 let items = with_plan(list_items(&self.agent_rows()), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
                     window.open_needs_you(items, &self.ctx.last_look);
@@ -840,12 +851,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let (id, event) = match event {
             UserEvent::Pane { id, event } => {
-                // The plan's limits are one account's: the newest report
-                // from any tab speaks for all of them.
-                if let crate::events::PaneEvent::HookUsage(usage) = &event
-                    && crate::agent::usage::has_limits(usage) {
-                        self.plan = Some(usage.clone());
-                    }
+                #[cfg(unix)]
+                if matches!(event, crate::events::PaneEvent::HookUsage(_)) {
+                    self.local_budget = Default::default();
+                }
                 (id, event)
             },
             UserEvent::QuitRequested => return self.request_quit(),

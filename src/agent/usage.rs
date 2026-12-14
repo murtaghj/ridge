@@ -12,6 +12,55 @@ pub struct Limit {
     pub resets_at: Option<u64>,
 }
 
+/// Claude's spend limit belongs to a person, never to an individual tab.
+/// Dollar figures arrive independently of the percentage.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpendLimit {
+    pub used_percentage: f64,
+    pub resets_at: u64,
+    pub used_usd: Option<f64>,
+    pub limit_usd: Option<f64>,
+    pub period: Option<Period>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Period { Daily, Weekly, Monthly }
+
+impl SpendLimit {
+    fn read(value: &Value) -> Option<Self> {
+        let amount = |key: &str| value.get(key)?.as_f64().filter(|v| v.is_finite() && *v >= 0.0);
+        Some(Self {
+            used_percentage: amount("used_percentage")?,
+            resets_at: value.get("resets_at")?.as_u64()?,
+            used_usd: amount("used_usd"),
+            limit_usd: amount("limit_usd"),
+            period: value.get("period").and_then(|p| serde_json::from_value(p.clone()).ok()),
+        })
+    }
+
+    pub(super) fn detail(self, local: bool) -> Option<String> {
+        let source = if local { "Ridge est." } else { "Est." };
+        match (self.used_usd, self.limit_usd) {
+            (Some(used), Some(cap)) => {
+                let balance = if used > cap { "over" } else { "left" };
+                Some(format!("{source} {} of {} · {} {balance}", dollars(used), dollars(cap), dollars((cap - used).abs())))
+            },
+            (Some(used), None) => Some(format!("{source} {} used", dollars(used))),
+            (None, Some(cap)) => Some(format!("{} limit", dollars(cap))),
+            _ => None,
+        }
+    }
+}
+
+fn dollars(value: f64) -> String {
+    let mut amount = format!("{value:.2}");
+    let end = amount.len() - 3;
+    if amount.ends_with(".00") { amount.truncate(end); }
+    for i in (1..end).rev().skip(2).step_by(3) { amount.insert(i, ','); }
+    format!("${amount}")
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub total_tokens: Option<u64>,
@@ -21,6 +70,11 @@ pub struct Usage {
     pub model: Option<String>,
     pub five_hour: Option<Limit>,
     pub seven_day: Option<Limit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_limit: Option<SpendLimit>,
+    /// Local configuration directory tag, assigned by Ridge's status-line helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_profile: Option<u64>,
 }
 
 /// The event name a passed-on status line report travels under.
@@ -29,6 +83,10 @@ pub const EVENT: &str = "StatusLine";
 /// The report Claude Code gives its status line, cut down to what Ridge
 /// shows and shaped like a hook report. `None` if it isn't one.
 pub fn compact_statusline(json: &str) -> Option<String> {
+    compact_statusline_for(json, None)
+}
+
+pub(crate) fn compact_statusline_for(json: &str, profile: Option<u64>) -> Option<String> {
     let report: Value = serde_json::from_str(json).ok()?;
     report.as_object()?;
     let pct = |value: &Value| value.as_f64().map(|p| p.clamp(0.0, 100.0) as u8);
@@ -40,11 +98,13 @@ pub fn compact_statusline(json: &str) -> Option<String> {
         "hook_event_name": EVENT,
         "session_id": report.get("session_id").and_then(Value::as_str),
         "usage": {
+            "profile": profile,
             "context": report.get("context_window").and_then(|c| c.get("used_percentage")).and_then(pct),
             "cost": report.get("cost").and_then(|c| c.get("total_cost_usd")).and_then(Value::as_f64),
             "model": report.get("model").and_then(|m| m.get("display_name")).and_then(Value::as_str).map(|m| m.chars().take(40).collect::<String>()),
             "five_hour": limit("five_hour"),
             "seven_day": limit("seven_day"),
+            "spend_limit": report.get("rate_limits").and_then(|r| r.get("spend_limit")).and_then(SpendLimit::read),
         },
     });
     Some(small.to_string())
@@ -64,11 +124,13 @@ pub fn usage_from_report(json: &str) -> Option<Usage> {
     };
     Some(Usage {
         total_tokens: None,
+        claude_profile: usage.get("profile").and_then(Value::as_u64),
         context_pct: usage.get("context").and_then(pct),
         cost_usd: usage.get("cost").and_then(Value::as_f64),
         model: usage.get("model").and_then(Value::as_str).map(str::to_string),
         five_hour: limit("five_hour"),
         seven_day: limit("seven_day"),
+        spend_limit: usage.get("spend_limit").and_then(SpendLimit::read),
     })
 }
 
@@ -129,21 +191,31 @@ pub fn usage_line(usage: &Usage) -> Option<String> {
 }
 
 /// One limit as the list draws it: a labelled bar and when it resets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Meter {
     pub label: &'static str,
-    pub used_pct: u8,
+    pub used_pct: f64,
     /// `resets in 48m`, when known.
     pub note: Option<String>,
 }
 
-/// The plan section of the list: meters for a plan with limits, or what
-/// the open sessions have spent where it is billed by spend.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Meter {
+    pub fn percentage(&self) -> String {
+        if self.used_pct > 0.0 && self.used_pct < 0.1 {
+            return "<0.1%".into();
+        }
+        let pct = format!("{:.1}", self.used_pct);
+        format!("{}%", pct.trim_end_matches(".0"))
+    }
+}
+
+/// The plan section of the list. Claude's balance belongs with its meters,
+/// even when Codex is sharing the same footer.
+#[derive(Clone, Debug, PartialEq)]
 pub enum PlanView {
     Limits(Vec<Meter>),
     Spend(String),
-    Accounts { meters: Vec<Meter>, spend: Option<String> },
+    Accounts { meters: Vec<Meter>, spend: Option<String>, codex_start: Option<usize> },
 }
 
 impl PlanView {
@@ -170,20 +242,60 @@ impl PlanView {
 /// Keep each account's windows distinct. A Codex limit never hides
 /// the amount spent on an API-billed Claude account.
 pub fn account_view(claude: Option<&Usage>, codex: Option<&Usage>, sessions: &[Usage], now: u64) -> Option<PlanView> {
-    let claude = claude.and_then(|u| plan_meters(u, now));
-    let spend = if claude.is_none() { spend_line(sessions) } else { None };
-    let Some(mut cx) = codex.and_then(|u| plan_meters(u, now)) else {
-        return claude.map(PlanView::Limits).or_else(|| spend.map(PlanView::Spend));
+    account_view_with_budget(claude, codex, sessions, None, now)
+}
+
+/// Prefer Claude's own current reading. Never infer a dollar amount from
+/// the percentage or add the same spend limit once for every session.
+pub fn account_view_with_budget(claude: Option<&Usage>, codex: Option<&Usage>, sessions: &[Usage], local: Option<SpendLimit>, now: u64) -> Option<PlanView> {
+    let reported = claude.and_then(|u| u.spend_limit).filter(|b| b.resets_at > now);
+    let conflict = reported.is_some_and(|b| sessions.iter()
+        .filter_map(|u| u.spend_limit).filter(|other| other.resets_at > now)
+        .any(|other| b.resets_at != other.resets_at
+            || b.period.zip(other.period).is_some_and(|(a, b)| a != b)
+            || b.limit_usd.zip(other.limit_usd).is_some_and(|(a, b)| a != b)));
+    let budget = reported.or(local.filter(|b| b.resets_at > now));
+    let mut meters = claude.and_then(|u| plan_meters(u, now)).unwrap_or_default();
+    let cx = codex.and_then(|u| plan_meters(u, now));
+    if cx.is_some() {
+        for m in &mut meters {
+            m.label = if m.label == "Week" { "Claude wk" } else { "Claude 5h" };
+        }
+    }
+    let spend = if conflict {
+        meters.clear();
+        Some("Claude profiles report different limits · Check Settings → Usage".to_string())
+    } else if let Some(b) = budget {
+        let label = match (b.period, cx.is_some()) {
+            (Some(Period::Monthly), false) => "Monthly",
+            (Some(Period::Weekly), false) => "Weekly",
+            (Some(Period::Daily), false) => "Daily",
+            (None, false) => "Spend limit",
+            (Some(Period::Monthly), true) => "Claude mo.",
+            (Some(Period::Weekly), true) => "Claude week",
+            (Some(Period::Daily), true) => "Claude day",
+            (None, true) => "Claude limit",
+        };
+        meters.push(Meter {
+            label, used_pct: b.used_percentage,
+            note: Some(format!("resets in {}", until(b.resets_at - now))),
+        });
+        b.detail(reported.is_none())
+    } else if meters.is_empty() {
+        spend_line(sessions).map(|s| format!("{}Open tabs · est. {s}", if cx.is_some() { "Claude   " } else { "" }))
+    } else {
+        None
     };
-    let mut meters = claude.unwrap_or_default();
-    for m in &mut meters {
-        m.label = if m.label == "Week" { "Claude wk" } else { "Claude 5h" };
+    let codex_start = cx.as_ref().map(|_| meters.len());
+    if let Some(mut cx) = cx {
+        for m in &mut cx {
+            m.label = if m.label == "Week" { "Codex wk" } else { "Codex 5h" };
+        }
+        meters.extend(cx);
+    } else if budget.is_none() {
+        return if meters.is_empty() { spend.map(PlanView::Spend) } else { Some(PlanView::Limits(meters)) };
     }
-    for m in &mut cx {
-        m.label = if m.label == "Week" { "Codex wk" } else { "Codex 5h" };
-    }
-    meters.extend(cx);
-    Some(PlanView::Accounts { meters, spend: spend.map(|s| format!("Claude   {s}")) })
+    Some(PlanView::Accounts { meters, spend, codex_start })
 }
 
 /// The plan's limits as meters; one past its reset is left out. `None`
@@ -196,7 +308,7 @@ pub fn plan_meters(usage: &Usage, now: u64) -> Option<Vec<Meter>> {
             Some(at) => Some(format!("resets in {}", until(at - now))),
             None => None,
         };
-        Some(Meter { label, used_pct: limit.used_pct, note })
+        Some(Meter { label, used_pct: f64::from(limit.used_pct), note })
     };
     let meters: Vec<Meter> = [meter("5-hour", usage.five_hour), meter("Week", usage.seven_day)].into_iter().flatten().collect();
     (!meters.is_empty()).then_some(meters)
@@ -241,6 +353,54 @@ mod tests {
         assert_eq!(shared_limits([].into_iter()), None);
     }
 
+    fn account(json: &str, now: u64) -> Option<PlanView> {
+        let usage = usage_from_report(&compact_statusline(json).unwrap()).unwrap();
+        account_view(Some(&usage), None, std::slice::from_ref(&usage), now)
+    }
+
+    #[test]
+    fn claude_spend_is_one_personal_budget_not_a_sum_of_open_tabs() {
+        let report = r#"{"cost":{"total_cost_usd":4.5},"rate_limits":{"spend_limit":{"period":"monthly","used_percentage":62.5,"used_usd":6250,"limit_usd":10000,"resets_at":300}}}"#;
+        let view = account(report, 100).unwrap();
+        assert_eq!(view.meters().len(), 1);
+        assert_eq!(view.meters()[0].label, "Monthly");
+        assert_eq!(view.meters()[0].percentage(), "62.5%");
+        let text = view.spend().unwrap();
+        assert!(text.contains("$6,250") && text.contains("$10,000") && text.contains("$3,750 left"), "{text}");
+        assert!(!text.contains("$4.50"));
+        assert!(account(report, 300).unwrap().meters().is_empty());
+        let other = account(&report.replace("10000", "8000"), 100).unwrap();
+        assert!(other.spend().unwrap().contains("$1,750 left"));
+    }
+
+    #[test]
+    fn the_first_percentage_only_budget_report_works_without_dollar_fields() {
+        let report = r#"{"rate_limits":{"spend_limit":{"used_percentage":105,"resets_at":3601}}}"#;
+        let view = account(report, 1).unwrap();
+        assert_eq!(view.meters()[0].used_pct, 105.0);
+        assert_eq!(view.meters()[0].note.as_deref(), Some("resets in 1h"));
+        assert!(view.spend().is_none());
+        assert!(account(report, 3601).is_none());
+    }
+
+    #[test]
+    fn distinct_personal_limits_never_share_a_balance() {
+        let a = Usage {
+            spend_limit: Some(SpendLimit {
+                period: Some(Period::Monthly), used_percentage: 12.5, used_usd: Some(1250.0),
+                limit_usd: Some(10000.0), resets_at: 300,
+            }), ..Usage::default()
+        };
+        let mut b = a.clone();
+        b.spend_limit.as_mut().unwrap().limit_usd = Some(8000.0);
+        let view = account_view(Some(&b), None, &[a.clone(), b.clone()], 100).unwrap();
+        assert!(view.meters().is_empty());
+        assert!(view.spend().unwrap().contains("different limits"));
+        let view = account_view_with_budget(Some(&a), None, &[a.clone(), a.clone()], b.spend_limit, 100).unwrap();
+        assert_eq!(view.meters().len(), 1);
+        assert!(view.spend().unwrap().contains("$8,750 left"));
+    }
+
     const REPORT: &str = r#"{"session_id":"s1","transcript_path":"/x/y.jsonl","model":{"id":"claude-fable-5-2","display_name":"Fable 5.2"},
         "cost":{"total_cost_usd":1.2698381,"total_duration_ms":3029},
         "context_window":{"total_input_tokens":40793,"context_window_size":1000000,"used_percentage":42,"remaining_percentage":58},
@@ -262,6 +422,8 @@ mod tests {
                 model: Some("Fable 5.2".into()),
                 five_hour: Some(Limit { used_pct: 70, resets_at: Some(100000) }),
                 seven_day: Some(Limit { used_pct: 2, resets_at: Some(600000) }),
+                spend_limit: None,
+                claude_profile: None,
             })
         );
     }
@@ -307,12 +469,12 @@ mod tests {
         assert_eq!(
             plan_meters(&usage, 100_000 - 48 * 60),
             Some(vec![
-                Meter { label: "5-hour", used_pct: 70, note: Some("resets in 48m".into()) },
-                Meter { label: "Week", used_pct: 2, note: None },
+                Meter { label: "5-hour", used_pct: 70.0, note: Some("resets in 48m".into()) },
+                Meter { label: "Week", used_pct: 2.0, note: None },
             ])
         );
         // Past its reset the number is stale.
-        assert_eq!(plan_meters(&usage, 200_000), Some(vec![Meter { label: "Week", used_pct: 2, note: None }]));
+        assert_eq!(plan_meters(&usage, 200_000), Some(vec![Meter { label: "Week", used_pct: 2.0, note: None }]));
         assert_eq!(plan_meters(&Usage::default(), 0), None);
     }
 

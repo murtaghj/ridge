@@ -320,8 +320,8 @@ fn thirty_waiting_agents_can_all_be_answered_by_keyboard_in_a_short_window() {
         ..request(id)
     }).collect::<Vec<_>>();
     let meters = vec![
-        Meter { label: "5-hour", used_pct: 74, note: None },
-        Meter { label: "Week", used_pct: 2, note: None },
+        Meter { label: "5-hour", used_pct: 74.0, note: None },
+        Meter { label: "Week", used_pct: 2.0, note: None },
     ];
     let mut items = list_items(&rows);
     ridge::chrome::card_text::prepare(&mut items, &[], 460.0, 2.0, &cache);

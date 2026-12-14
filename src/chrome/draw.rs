@@ -947,6 +947,7 @@ pub fn draw_needs_you(
         let heading = match view {
             PlanView::Limits(_) => "CLAUDE PLAN",
             PlanView::Spend(_) => "CLAUDE SPEND",
+            PlanView::Accounts { codex_start: None, .. } => "CLAUDE USAGE",
             PlanView::Accounts { .. } => "ACCOUNT USAGE",
         };
         line(cache, s, &[run(heading, palette::dim(), 500)], small, rect.x + 8.0, parts.header.y + parts.header.h / 2.0 + 2.0, right, &mut frame.glyphs);
@@ -955,10 +956,10 @@ pub fn draw_needs_you(
             line(cache, s, &[run(meter.label, palette::card_body(), 400)], by, row.line.x + 8.0, cy, row.track.x - 8.0, &mut frame.glyphs);
             frame.rects.push(rounded(row.track, palette::hover_button(), L::METER_H / 2.0));
             if row.fill.w > 0.0 {
-                let colour = if context_is_high(meter.used_pct) { palette::waiting() } else { palette::close_button() };
+                let colour = if context_is_high(meter.used_pct.min(100.0) as u8) { palette::waiting() } else { palette::close_button() };
                 frame.rects.push(rounded(row.fill, colour, L::METER_H / 2.0));
             }
-            let mut runs = vec![run(&format!("{}%", meter.used_pct), palette::active_title(), 500)];
+            let mut runs = vec![run(&meter.percentage(), palette::active_title(), 500)];
             if let Some(note) = &meter.note {
                 runs.push(run(&format!("  {note}"), palette::dim(), 400));
             }

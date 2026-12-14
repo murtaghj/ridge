@@ -175,7 +175,7 @@ pub struct PaneStatus {
     session: Option<String>,
     session_cwd: Option<String>,
     session_title: Option<String>,
-    usage: Option<super::usage::Usage>,
+    usage: Option<(Instant, super::usage::Usage)>,
     /// The tool the agent last said it was about to use.
     last_tool: Option<String>,
     /// Hooked: the last hook report or output.
@@ -692,12 +692,17 @@ impl PaneStatus {
     /// What the agent last said it has used.
     pub fn set_usage(&mut self, usage: super::usage::Usage) {
         if self.agent.is_some() {
-            self.usage = Some(usage);
+            self.usage = Some((Instant::now(), usage));
         }
     }
 
     pub fn usage(&self) -> Option<&super::usage::Usage> {
-        self.usage.as_ref()
+        self.usage.as_ref().map(|(_, usage)| usage)
+    }
+
+    pub fn claude_usage(&self) -> Option<(Instant, &super::usage::Usage)> {
+        if self.agent() != Some("claude") { return None; }
+        self.usage.as_ref().map(|(when, usage)| (*when, usage))
     }
 
     /// The agent's hooks said which tool it is about to use.

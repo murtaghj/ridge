@@ -1673,7 +1673,7 @@ impl TermWindow {
         let active = i == self.tabs.active();
         // A quiet agent can start after the last output-driven title poll.
         // Use its first hook as a cue to check the foreground process.
-        if matches!(&event, PaneEvent::Program(_) | PaneEvent::Hook(_, Some(_)) | PaneEvent::HookAsk { session: Some(_), .. })
+        if matches!(&event, PaneEvent::Program(_) | PaneEvent::HookUsage(_) | PaneEvent::Hook(_, Some(_)) | PaneEvent::HookAsk { session: Some(_), .. })
             && self.tabs.get(i).is_some_and(|p| p.status().agent().is_none())
         {
             self.poll_title(id, &app.home);
@@ -1761,7 +1761,7 @@ impl TermWindow {
                 return self.began_waiting(i, started);
             },
             PaneEvent::HookUsage(usage) => {
-                if let Some(pane) = self.tabs.get_mut(i) {
+                if let Some(pane) = self.tabs.get_mut(i).filter(|p| p.status().agent() == Some("claude")) {
                     pane.status_mut().set_usage(usage);
                     self.window.request_redraw();
                 }
@@ -2008,8 +2008,8 @@ impl TermWindow {
     }
 
     /// What each of this window's agents says it has used.
-    pub fn claude_usages(&self) -> Vec<crate::agent::usage::Usage> {
-        self.tabs.iter().filter(|p| p.status().agent() == Some("claude")).filter_map(|p| p.status().usage().cloned()).collect()
+    pub fn claude_usages(&self) -> impl Iterator<Item = (Instant, &crate::agent::usage::Usage)> {
+        self.tabs.iter().filter_map(|p| p.status().claude_usage())
     }
 
     pub fn codex_usages(&self) -> impl Iterator<Item = &crate::agent::usage::Usage> {

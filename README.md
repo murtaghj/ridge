@@ -353,20 +353,46 @@ for it (your browser, your editor, Finder for a folder).
 
 ### Usage
 
-With the add-on, Claude Code tells Ridge what each session has used:
+With the Claude Code add-on, the bar under each agent tab shows how full
+its context window is. It turns amber at 80%. Needs You shows the same
+percentage in the session row and keeps account usage visible in both
+**All** and **Since last look**.
 
-- **Context**: a thin bar along the bottom of an agent's tab shows how full
-  its context window is, turning amber from 80%. The needs-you list says
-  the number (`ctx 42%`).
-- **Plan limits** (subscriptions): the list ends with a "Claude plan"
-  section, a meter each for the 5-hour and weekly limits with the
-  percentage and when it resets. It stays in view however long the list.
-- **Spend** (enterprise, API keys, where there are no limits): each agent's
-  row shows its dollars, and the section adds up the open sessions.
+- **Subscription limits** show the 5-hour and weekly percentages and resets.
+- **Personal spend limits** appear when Claude Code reports a
+  [spend limit](https://code.claude.com/docs/en/statusline#spend-limit-fields).
+  Ridge uses the reported percentage and reset time. When available it
+  also shows the period, estimated dollars used, limit and balance. The
+  dollar estimate can lag behind the percentage.
+- **Open tabs** shows the sum of current session estimates when no limit
+  is available. Closing a tab removes its cost from this figure.
 
-It comes from Claude Code's status line report. The add-on puts a small
-step in front of your status line command, which still runs and shows as
-before; uninstalling puts the command back exactly.
+#### Monthly Claude budget
+
+Some Enterprise accounts only report session costs to Claude Code.
+For an optional local estimate, take your personal monthly limit and
+current spend from [Claude Settings → Usage](https://claude.ai/settings/usage).
+For example, if your limit is $10,000 and you've used $6,200 this month, run
+the following in a Ridge tab.
+
+```sh
+ridge claude budget 10000 --spent 6200
+```
+
+Use your own figures in USD. Each Claude configuration directory has its
+own estimate. If tabs use different directories, Needs You hides the local
+estimate. Run `ridge claude budget` in the relevant profile to check it.
+Use `ridge claude budget 8000` to change the limit while keeping the estimate,
+or `ridge claude budget off` to delete it. Set `--spent` again to resync.
+
+**Ridge est.** counts increases in Claude Code's estimated session cost
+after each session's first report in Ridge on this device. It misses
+activity elsewhere and can differ from billed usage. It resets on the
+first day of each month at 00:00 UTC. A current spend limit reported by
+Claude takes priority. Check Claude Settings for your account total.
+
+The add-on runs before any existing status line command. Uninstalling
+the add-on restores that command.
 
 ### Claude Code add-on
 

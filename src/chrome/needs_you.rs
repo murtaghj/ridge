@@ -301,7 +301,11 @@ impl NeedsYouMenu {
         }
         let rows: Vec<_> = changed.cloned().collect();
         self.change_count = rows.len();
-        list_items(&rows)
+        // The filter applies to sessions. The account totals still cover
+        // all sessions, even when no rows have changed.
+        let mut visible = list_items(&rows);
+        if let Some(ListItem::Plan(plan)) = items.last() { visible.push(ListItem::Plan(plan.clone())); }
+        visible
     }
 
     pub fn show_changes(&mut self, only: bool) {
@@ -718,32 +722,38 @@ pub struct PlanParts {
 
 /// Keep the two accounts alongside one another, even when one limit
 /// has expired or Claude reports spend instead of a subscription.
-fn plan_split(view: &PlanView, width: f32) -> Option<usize> {
-    if width < 2.0 * ListMetrics::MIN_COLUMN { return None }
-    let PlanView::Accounts { meters, spend } = view else { return None };
-    let split = meters.iter().position(|m| m.label.starts_with("Codex ")).filter(|&i| i > 0);
-    split.or_else(|| spend.as_ref().map(|_| meters.len()).filter(|&i| i > 0))
+fn plan_columns(view: &PlanView, width: f32) -> (usize, bool) {
+    let PlanView::Accounts { codex_start: Some(start), spend, .. } = view else {
+        return (view.rows(), false);
+    };
+    let claude_rows = start + usize::from(spend.is_some());
+    (claude_rows, claude_rows > 0 && width >= 2.0 * ListMetrics::MIN_COLUMN)
 }
 
 pub fn plan_parts(rect: Rect, view: &PlanView) -> PlanParts {
     type L = ListMetrics;
     let divider = Rect { x: rect.x + 8.0, y: rect.y + L::PLAN_TOP / 2.0, w: rect.w - 16.0, h: 1.0 };
     let header = Rect { y: rect.y + L::PLAN_TOP, h: L::HEADER_H, ..rect };
-    let split = plan_split(view, rect.w);
+    let (claude_rows, paired) = plan_columns(view, rect.w);
+    let w = if paired { (rect.w - 40.0) / 2.0 } else { rect.w };
+    let claude_meters = claude_rows - usize::from(view.spend().is_some());
     let rows = (0..view.rows())
         .map(|i| {
-            let pct = view.meters().get(i).map_or(0, |m| m.used_pct);
-            let (x, w, index) = match split {
-                Some(at) => {
-                    let w = (rect.w - 40.0) / 2.0;
-                    if i < at { (rect.x, w, i) } else { (rect.right() - w, w, i - at) }
-                },
-                None => (rect.x, rect.w, i),
+            let pct = view.meters().get(i).map_or(0.0, |m| m.used_pct);
+            // The drawing code visits all meters first, then Claude's dollar line.
+            let (x, index) = if i == view.meters().len() {
+                (rect.x, claude_meters)
+            } else if i < claude_meters {
+                (rect.x, i)
+            } else if paired {
+                (rect.right() - w, i - claude_meters)
+            } else {
+                (rect.x, claude_rows + i - claude_meters)
             };
             let line = Rect { x, w, y: header.y + header.h + index as f32 * L::PLAN_ROW_H, h: L::PLAN_ROW_H };
             let track = Rect { x: x + L::METER_X, y: line.y + (line.h - L::METER_H) / 2.0, w: (w - L::METER_X - 165.0).clamp(12.0, 580.0), h: L::METER_H };
             // Anything used at all shows as at least a dot.
-            let w = if pct == 0 { 0.0 } else { (track.w * f32::from(pct.min(100)) / 100.0).max(L::METER_H) };
+            let w = if pct == 0.0 { 0.0 } else { (track.w * pct.min(100.0) as f32 / 100.0).max(L::METER_H) };
             PlanRow { line, track, fill: Rect { w, ..track } }
         })
         .collect();
@@ -753,7 +763,8 @@ pub fn plan_parts(rect: Rect, view: &PlanView) -> PlanParts {
 /// The plan section's height: the gap, its heading, a row per meter.
 fn plan_height(view: &PlanView, width: f32) -> f32 {
     type L = ListMetrics;
-    let rows = plan_split(view, width).map_or(view.rows(), |at| at.max(view.rows() - at));
+    let (left, paired) = plan_columns(view, width);
+    let rows = if paired { left.max(view.rows() - left) } else { view.rows() };
     L::PLAN_TOP + L::HEADER_H + rows as f32 * L::PLAN_ROW_H
 }
 
@@ -1808,8 +1819,8 @@ mod tests {
 
     fn plan() -> PlanView {
         PlanView::Limits(vec![
-            Meter { label: "5-hour", used_pct: 70, note: Some("resets in 48m".into()) },
-            Meter { label: "Week", used_pct: 2, note: None },
+            Meter { label: "5-hour", used_pct: 70.0, note: Some("resets in 48m".into()) },
+            Meter { label: "Week", used_pct: 2.0, note: None },
         ])
     }
 
@@ -2477,6 +2488,38 @@ mod tests {
         assert_eq!(NeedsYouMenu::new(plain).key_roomy("h"), None);
         // To the agent it is a yes like any other.
         assert_eq!(Answer::ForNow.word(), Some("allow"));
+    }
+
+    #[test]
+    fn the_budget_balance_sits_with_claude_in_both_layouts() {
+        use crate::agent::usage::{Usage, Limit, Period, SpendLimit, account_view};
+        let claude = Usage {
+            spend_limit: Some(SpendLimit {
+                period: Some(Period::Monthly), used_percentage: 107.5, resets_at: 100,
+                used_usd: Some(1075.0), limit_usd: Some(1000.0),
+            }), ..Usage::default()
+        };
+        let codex = Usage { five_hour: Some(Limit { used_pct: 10, resets_at: None }), ..Usage::default() };
+        let view = account_view(Some(&claude), Some(&codex), &[], 1).unwrap();
+        assert!(view.spend().unwrap().contains("$75 over"));
+        for w in [520.0, 1200.0] {
+            let rect = Rect { x: 0.0, y: 0.0, w, h: plan_height(&view, w) };
+            let p = plan_parts(rect, &view);
+            let (cap, cx, dollars) = (&p.rows[0], &p.rows[1], &p.rows[2]);
+            assert_eq!(cap.track.w, cap.fill.w);
+            assert_eq!(dollars.line.x, cap.line.x);
+            assert_eq!(dollars.line.y, cap.line.y + cap.line.h);
+            assert!(cx.line.x > cap.line.x || cx.line.y >= dollars.line.y + dollars.line.h);
+        }
+    }
+
+    #[test]
+    fn filtering_sessions_preserves_usage_even_with_no_changed_cards() {
+        let items = with_plan(Vec::new(), Some(plan()));
+        let mut menu = NeedsYouMenu::new(items.clone());
+        menu.show_changes(true);
+        assert_eq!(menu.filtered(items.clone()), items);
+        assert_eq!(menu.change_count, 0);
     }
 
     #[test]
