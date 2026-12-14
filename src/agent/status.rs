@@ -159,6 +159,9 @@ impl CodexLink {
 
 #[derive(Default)]
 pub struct PaneStatus {
+    latest: Option<std::sync::Arc<super::inbox::Update>>,
+    // Separate from permission offers. Never interpreted as an answer.
+    followup: Option<crate::events::Reply>,
     agent: Option<String>,
     codex_link: Option<CodexLink>,
     wait: Option<Wait>,
@@ -183,16 +186,42 @@ pub struct PaneStatus {
 }
 
 impl PaneStatus {
+    pub fn source(&self) -> super::inbox::Source {
+        super::inbox::Source {
+            session: self.session.clone(), update: self.latest.clone(),
+            can_reply: self.codex_connected() && self.finished() && self.followup.is_some() && !self.turn_active,
+        }
+    }
+
+    pub fn take_followup(&mut self, update: u64) -> Option<crate::events::Reply> {
+        if !self.source().can_reply || self.latest.as_ref()?.id != update { return None; }
+        self.followup.take()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn offer_followup(&mut self, reply: Option<crate::events::Reply>) {
+        self.followup = reply;
+    }
+
+    fn incident(&mut self, message: &str) {
+        let info = super::inbox::Summary { text: super::hooks::cleaned(message, 400), ..Default::default() };
+        self.latest = Some(super::inbox::Update::new(info, true));
+        self.followup = None;
+    }
+
     pub fn set_agent(&mut self, agent: Option<String>) {
         if self.agent.is_none() && agent.is_some() && self.failed() {
             // It was only out of sight: nothing failed.
             self.wait = None;
         }
         if self.agent.is_some() && self.agent != agent {
+            self.latest = None;
+            self.followup = None;
             // The agent exited: what it was waiting for is gone too.
             self.wait = None;
             if agent.is_none() && self.hooked && self.turn_active {
                 // In the middle of a turn, without a word: it died.
+                self.incident("Exited mid-turn");
                 let now = Instant::now();
                 self.wait = Some(Wait {
                     since: now,
@@ -412,6 +441,7 @@ impl PaneStatus {
         self.program.reset();
         self.hooked = true;
         self.last_alive = Some(now);
+        self.followup = None;
         match signal {
             HookSignal::Working => {
                 self.turn_active = true;
@@ -452,6 +482,7 @@ impl PaneStatus {
                 started
             },
             HookSignal::Failed(reason) => {
+                self.incident(&reason);
                 self.turn_active = false;
                 self.withdraw_offer();
                 let started = self.on_notify(now, reason);
@@ -460,7 +491,13 @@ impl PaneStatus {
                 }
                 started
             },
+            HookSignal::Summary(info) => {
+                let started = self.on_hook(now, HookSignal::Finished);
+                self.latest = Some(super::inbox::Update::new(info, false));
+                started
+            },
             HookSignal::Finished => {
+                self.latest = None;
                 self.turn_active = false;
                 self.withdraw_offer();
                 // Duplicate stop reports belong to the same completion.
@@ -472,6 +509,7 @@ impl PaneStatus {
                 started
             },
             HookSignal::Ended => {
+                self.latest = None;
                 if self.codex_connected() {
                     self.codex_link = Some(CodexLink::Standalone);
                 }
@@ -727,6 +765,7 @@ impl PaneStatus {
 
     /// The user typed into this pane.
     pub fn on_key(&mut self) {
+        self.followup = None;
         self.wait = None;
     }
 
@@ -970,7 +1009,7 @@ mod tests {
         assert_eq!(s.status(t + ms(300_000)), Status::Working);
         assert!(s.on_hook(t + ms(300_000), HookSignal::Finished));
         assert_eq!(s.status(t + ms(300_001)), Status::Waiting);
-        assert_eq!(s.ask(), Some("Finished"));
+        assert_eq!(s.ask(), Some("Turn ended"));
         s.on_key();
         assert_eq!(s.status(t + ms(300_002)), Status::Idle, "the turn is over");
     }

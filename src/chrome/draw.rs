@@ -56,7 +56,7 @@ pub mod palette {
     pub fn window_button() -> Rgba { Rgba::from_hex(0x202227) }
     pub fn working() -> Rgba { Rgba::from_hex(0x82aaff) }
     pub fn waiting() -> Rgba { Rgba::from_hex(0xf0b46a) }
-    pub fn done() -> Rgba { Rgba::from_hex(0x7fd18c) }
+    pub fn done() -> Rgba { Rgba::from_hex(0x96b6c7) }
     pub fn failed() -> Rgba { Rgba::from_hex(0xf07178) }
     pub fn dim() -> Rgba { Rgba::from_hex(0x8b8f98) }
 }
@@ -713,6 +713,62 @@ pub fn draw_needs_you(
     let by = L::DETAIL_PX * s;
     let run = |text: &str, colour: Rgba, weight: u16| UiRun { text: text.to_string(), colour, weight };
 
+    if let Some(edit) = &menu.editor {
+        use super::inbox::{Action, Editor};
+        panel.rects.push(rounded(layout.panel, palette::active_tab(), 0.0));
+        let [outer, field, submit, cancel] = Editor::bounds(layout.panel);
+        panel.rects.push(rounded(outer, palette::row(), L::CARD_RADIUS));
+        let x = field.x;
+        let right = field.right();
+        let title = format!("{}   ·   {}", edit.card.label(), edit.card.title);
+        line(cache, s, &[run(&title, palette::active_title(), 600)], 16.0 * s, x, outer.y + 27.0, right, &mut panel.glyphs);
+        let reading = edit.action == Action::Inspect;
+        let limit = if reading { submit.y - 24.0 } else { field.y - 36.0 };
+        let n = ((limit - outer.y - 46.0) / 21.0).max(0.0) as usize;
+        let lines = super::card_text::review_lines(cache, &edit.card.body(), s, field.w);
+        let start = edit.offset.min(lines.len().saturating_sub(n));
+        for (k, text) in lines.iter().skip(start).take(n).enumerate() {
+            line(cache, s, &[run(text, palette::card_body(), 400)], px, x, outer.y + 56.0 + 21.0 * k as f32, right, &mut panel.glyphs);
+        }
+        if lines.len() > n {
+            let progress = format!("Scroll   {}–{} of {}", start + 1, start + n, lines.len());
+            list_line(cache, s, &[run(&progress, palette::title(), 400)], small, x, submit.centre().1, submit.x - 12.0, true, &mut panel.glyphs);
+        }
+        if !reading {
+            let warning = if edit.over_limit { Some("Text too long. Nothing added. Limit 1,200 characters.") } else { edit.warning };
+            let hint = warning.unwrap_or(match edit.action {
+                Action::Draft => "Copies your draft and opens the tab. Review and paste it there to send.",
+                Action::Reply => "Sends a new message to this Codex conversation.",
+                Action::Record => "Saved in local history. Reply to the agent separately in its tab.",
+                Action::Resolve => "Record what fixed it. This only updates the local log.",
+                _ => "",
+            });
+            line(
+                cache,
+                s,
+                &[run(hint, if warning.is_some() { palette::waiting() } else { palette::title() }, 400)],
+                by,
+                x,
+                field.y - 18.0,
+                right,
+                &mut panel.glyphs,
+            );
+            panel.rects.push(rounded(field, palette::inset(), 8.0));
+            let draft = super::card_text::draft_tail(cache, &edit.draft, px, (field.w - 28.0) * s);
+            let width =
+                line(cache, s, &[run(&draft, palette::active_title(), 400)], px, x + 10.0, field.centre().1, right - 8.0, &mut panel.glyphs);
+            let cursor = Rect { x: x + 12.0 + width / s, y: field.y + 11.0, w: 1.5, h: 20.0 };
+            panel.rects.push(rounded(cursor, palette::close_button(), 1.0));
+            if !edit.pending {
+                panel.rects.push(rounded(cancel, palette::deny_button(), 8.0));
+                centred_label(cache, "Cancel", palette::title(), cancel, s, panel);
+            }
+        }
+        let enable = reading || (!edit.pending && !edit.over_limit && !edit.draft.trim().is_empty());
+        panel.rects.push(rounded(submit, if enable { palette::close_button() } else { palette::deny_button() }, 8.0));
+        centred_label(cache, edit.submit_label(), if enable { palette::close_button_text() } else { palette::title() }, submit, s, panel);
+        return;
+    }
     if let Some(review) = &menu.review {
         use super::choice_review::{Action, Review};
         let p = review.panel;
@@ -745,21 +801,96 @@ pub fn draw_needs_you(
     let heading_right = |r: Rect| filters.map_or(r.right() - 8.0, |[all, _]| all.x - 14.0);
     if let Some([all, changes]) = filters {
         let track = Rect { w: all.w + changes.w, ..all };
-        panel.rects.push(rounded(track, palette::deny_button(), track.h / 2.0));
-        let selected = if menu.changes_only { changes } else { all };
-        let selected = Rect { x: selected.x + 2.0, y: selected.y + 2.0, w: selected.w - 4.0, h: selected.h - 4.0 };
-        panel.rects.push(rounded(selected, palette::hover_button(), selected.h / 2.0));
-        let count = menu.change_count;
-        let label = if changes.w > 100.0 { format!("Since last look  {count}") } else { format!("New  {count}") };
-        let ink = |chosen| if chosen { palette::active_title() } else { palette::title() };
-        centred_label(cache, "All", ink(!menu.changes_only), all, s, panel);
-        centred_label(cache, &label, ink(menu.changes_only), changes, s, panel);
+        if matches!(menu.items.first(), Some(ListItem::Nav(_))) {
+            let tint = if menu.changes_only { palette::close_button() } else { palette::deny_button() };
+            let switch = Rect { x: all.x + 4.0, y: all.centre().1 - 9.0, w: 33.0, h: 18.0 };
+            panel.rects.push(rounded(switch, tint, 9.0));
+            let knob = Rect { x: switch.x + if menu.changes_only { 17.0 } else { 2.0 }, y: switch.y + 2.0, w: 14.0, h: 14.0 };
+            panel.rects.push(rounded(knob, palette::active_title(), 7.0));
+            let label =
+                if changes.w > 100.0 { format!("Since last look  {}", menu.change_count) } else { format!("New  {}", menu.change_count) };
+            line(cache, s, &[run(&label, palette::card_body(), 500)], by, changes.x, changes.centre().1, changes.right(), &mut panel.glyphs);
+        } else {
+            panel.rects.push(rounded(track, palette::deny_button(), track.h / 2.0));
+            let selected = if menu.changes_only { changes } else { all };
+            let selected = Rect { x: selected.x + 2.0, y: selected.y + 2.0, w: selected.w - 4.0, h: selected.h - 4.0 };
+            panel.rects.push(rounded(selected, palette::hover_button(), selected.h / 2.0));
+            let count = menu.change_count;
+            let label = if changes.w > 100.0 { format!("Since last look  {count}") } else { format!("New  {count}") };
+            let ink = |chosen| if chosen { palette::active_title() } else { palette::title() };
+            centred_label(cache, "All", ink(!menu.changes_only), all, s, panel);
+            centred_label(cache, &label, ink(menu.changes_only), changes, s, panel);
+        }
     }
     for ((i, item), rect) in menu.items.iter().enumerate().skip(layout.first).zip(&layout.items) {
         let right = if i == 0 && layout.above.is_none() { heading_right(*rect) } else { rect.right() - 8.0 };
         match item {
             // Laid out apart (`layout.plan`), below.
             ListItem::Plan(_) => {},
+            ListItem::Nav(nav) => {
+                let edge = if rect.w < 720.0 { right } else { rect.x + 140.0 };
+                line(cache, s, &[run("Needs You", palette::active_title(), 600)], 21.0 * s, rect.x, rect.y + 26.0, edge, &mut frame.glyphs);
+                for (view, label, bounds) in nav.tabs(*rect) {
+                    let selected = menu.view == view;
+                    if selected {
+                        frame.rects.push(rounded(bounds, palette::row_selected(), 9.0));
+                    }
+                    centred_label(cache, &label, if selected { palette::active_title() } else { palette::title() }, bounds, s, frame);
+                }
+                if nav.unsaved {
+                    line(
+                        cache,
+                        s,
+                        &[run("Local log unavailable  ·  changes only kept for this run", palette::waiting(), 500)],
+                        by,
+                        rect.x,
+                        rect.y + rect.h - 16.0,
+                        rect.right(),
+                        &mut frame.glyphs,
+                    );
+                }
+            }
+            ListItem::Entry(card) => {
+                use super::inbox::Action;
+                use crate::agent::inbox::Kind;
+                let accent = match &card.record {
+                    Some(r) if r.outcome.is_some() || r.acknowledged.is_some() => palette::title(),
+                    Some(r) if r.kind == Kind::Incident => palette::failed(),
+                    Some(_) => Rgba::from_hex(0xc0a3ff),
+                    None => palette::done(),
+                };
+                frame.rects.push(rounded(*rect, if menu.selected == Some(i) { palette::row_selected() } else { palette::row() }, L::CARD_RADIUS));
+                let (x, right, cy) = (rect.x + 20.0, rect.right() - 20.0, rect.y + 24.0);
+                let age = list_line(cache, s, &[run(&card.age(), palette::title(), 400)], by, x, cy, right, true, &mut frame.glyphs);
+                frame.rects.push(dot(x + 4.0, cy, accent));
+                line(
+                    cache,
+                    s,
+                    &[run(&card.label(), accent, 600), run(&format!("    ·    {}", card.title), palette::title(), 400)],
+                    by,
+                    x + 16.0,
+                    cy,
+                    right - age - 14.0,
+                    &mut frame.glyphs,
+                );
+                for (k, text) in card.lines.iter().enumerate() {
+                    let (ink, weight) = if k >= card.subject_lines {
+                        (palette::card_body(), 400)
+                    } else {
+                        (palette::active_title(), if card.record.is_some() { 500 } else { 400 })
+                    };
+                    line(cache, s, &[run(text, ink, weight)], px, x, rect.y + 53.0 + 21.0 * k as f32, right, &mut frame.glyphs);
+                }
+                if !card.background.is_empty() {
+                    line(cache, s, &[run(&card.background, palette::working(), 400)], by, x, rect.y + rect.h - 72.0, right, &mut frame.glyphs);
+                }
+                for (action, bounds) in card.actions(*rect) {
+                    let primary = matches!(action, Action::Reply | Action::Acknowledge);
+                    let (bg, ink) = if primary { (accent, palette::close_button_text()) } else { (palette::deny_button(), palette::active_title()) };
+                    frame.rects.push(rounded(bounds, bg, 8.0));
+                    centred_label(cache, super::inbox::Card::action_label(action, bounds.w), ink, bounds, s, frame);
+                }
+            }
             ListItem::Team(head) => {
                 // As in the strip: the team's pill, then its lead's name.
                 let cy = rect.y + rect.h / 2.0 + 1.0;
@@ -848,7 +979,7 @@ pub fn draw_needs_you(
                     let agent_end = x + rect.w * 0.57;
                     let mut edge = right;
                     if waiting {
-                        edge -= list_line(cache, s, &[run("Finished", palette::done(), 500)], by, agent_end, cy, title_right, true, &mut frame.glyphs) + meta_w + 28.0;
+                        edge -= list_line(cache, s, &[run("Idle", palette::done(), 500)], by, agent_end, cy, title_right, true, &mut frame.glyphs) + meta_w + 28.0;
                     } else {
                         edge -= meta_w + 16.0;
                     }
@@ -2039,6 +2170,7 @@ mod tests {
             provider: None,
             request: None,
             lines: None,
+            source: Default::default(),
             waiting_since: Some(std::time::Instant::now()),
             ask: Some("Allow edit?".into()),
             answerable: false,
@@ -2266,7 +2398,7 @@ mod tests {
         let frame = needs_you_frame(&crate::chrome::needs_you::NeedsYouMenu::new(items), &l, 1.0);
         let green = with_shape(&frame, RectShape::Circle).into_iter().filter(|r| r.colour == palette::done().0).count();
         assert_eq!(green, 1);
-        assert!(frame.glyphs.iter().any(|g| g.colour == palette::done().0), "Finished, in green");
+        assert!(frame.glyphs.iter().any(|g| g.colour == palette::done().0), "Idle, in the turn-end colour");
         // Whatever it was last heard to say (Claude's reminder that it
         // waits, say), a finished card says Finished.
         let said = |ask: &str| {

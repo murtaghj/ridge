@@ -97,6 +97,7 @@ fn open_target(target: &str) {
 pub struct AppCtx {
     pub proxy: EventProxy,
     pub theme: Theme,
+    pub inbox: crate::agent::inbox::Inbox,
     pub last_look: crate::chrome::needs_you::LastLook,
     pub home: PathBuf,
     gpu: Option<Rc<GpuContext>>,
@@ -113,6 +114,7 @@ impl AppCtx {
         AppCtx {
             proxy,
             theme: Theme::dark(),
+            inbox: crate::agent::inbox::Inbox::open(&std::env::home_dir().unwrap_or_default()),
             last_look: Default::default(),
             home: std::env::home_dir().unwrap_or_default(),
             gpu: None,
@@ -184,6 +186,7 @@ pub enum WindowOutcome {
     /// Open (or close) the needs-you list.
     OpenNeedsYou,
     FilterNeedsYou(bool),
+    Followup { pane: PaneId, ticket: u64, text: String },
     /// Go to the agent that has waited longest.
     JumpNext,
     /// Go to this pane, whichever window it's in.
@@ -383,7 +386,9 @@ fn placeholder_title() -> TabTitle {
 /// Falling through would send the clipboard to the foreground program.
 fn list_handles_paste(list: Option<&mut NeedsYouMenu>, action: Action, read: impl FnOnce() -> Option<String>) -> bool {
     let (Some(menu), Action::Paste) = (list, action) else { return false };
-    if menu.typing().is_some() && let Some(text) = read() {
+    if let Some(editor) = menu.editor.as_mut() {
+        if let Some(text) = read() { editor.insert(&text); }
+    } else if menu.typing().is_some() && let Some(text) = read() {
         menu.type_text(&text.lines().collect::<Vec<_>>().join(" "));
     }
     true
@@ -626,8 +631,11 @@ impl TermWindow {
         let tip = self.tip.due().filter(|_| !self.occluded);
         let settled = self.needs_you.as_ref().and_then(NeedsYouMenu::settle_deadline).filter(|_| !self.occluded);
         let age = self.tab_search.as_ref().and_then(|menu| menu.age_wake).filter(|_| !self.occluded);
+        let refresh = self.needs_you.as_ref().filter(|_|!self.occluded).map(|m|m.age_wake);
+        let deadline = self.needs_you.as_ref().and_then(|m| m.editor.as_ref())
+            .filter(|e|e.pending).map(|e|e.opened+crate::agent::inbox::ACK_TIMEOUT);
         let connecting = self.tabs.iter().filter_map(|p| p.status().codex_check_due());
-        self.title_due.values().copied().chain(connecting).chain(status).chain(self.next_spin(now)).chain(tip).chain(settled).chain(age).min()
+        self.title_due.values().copied().chain(connecting).chain(status).chain(self.next_spin(now)).chain(tip).chain(settled).chain(age).chain(deadline).chain(refresh).min()
     }
 
     /// Each pane's status and agent, in tab order.
@@ -643,6 +651,32 @@ impl TermWindow {
     /// Run title re-checks that are due.
     pub fn run_due(&mut self, now: Instant, app: &AppCtx) {
         self.apply_drag_position();
+        if !self.occluded
+            && let Some(m) = self.needs_you.as_mut()
+            && now >= m.age_wake
+        {
+            m.age_wake = now + std::time::Duration::from_secs(30);
+            self.window.request_redraw();
+        }
+        if let Some(menu) = self.needs_you.as_mut()
+            && let Some(edit) = menu.editor.as_mut().filter(|e| e.pending)
+            && let Some(id) = edit.card.update
+        {
+            let result = app.inbox.deliveries.get(&id).and_then(|d| d.result);
+            if result == Some(true) {
+                menu.editor = None;
+                menu.invalidate_frame();
+                self.window.request_redraw();
+            } else if result.is_some() || edit.opened.elapsed() >= crate::agent::inbox::ACK_TIMEOUT {
+                edit.pending = false;
+                edit.warning = Some(if result.is_none() {
+                    "Delivery unknown. Check the tab before sending again."
+                } else {
+                    "Codex did not accept this reply. Your draft is still here."
+                });
+                self.window.request_redraw();
+            }
+        }
         self.offer_requested_tab();
         let due: Vec<PaneId> = self.title_due.iter().filter(|&(_, &t)| t <= now).map(|(&id, _)| id).collect();
         for id in due {
@@ -798,6 +832,12 @@ impl TermWindow {
             .collect()
     }
 
+    pub fn followup(&mut self, id: PaneId, ticket: u64, text: &str) -> bool {
+        self.tabs.iter_mut().find(|p| p.id() == id)
+            .and_then(|p| p.status_mut().take_followup(ticket))
+            .is_some_and(|reply| reply.send(&serde_json::json!([ticket,text]).to_string()))
+    }
+
     pub fn active_pane(&self) -> Option<PaneId> {
         self.active_id()
     }
@@ -829,11 +869,12 @@ impl TermWindow {
             return;
         }
         // Its first row selected only if it can be seen.
-        crate::chrome::card_text::prepare(&mut items, &[], size.width, self.scale, &self.cache);
-        let mut menu = NeedsYouMenu::opened(items, size, anchor);
+        let mut menu = NeedsYouMenu::opened(Vec::new(), size, anchor);
         menu.last_look = last_look.clone();
-        let all = std::mem::take(&mut menu.items);
-        menu.items = menu.filtered(all);
+        items = menu.filtered(items);
+        crate::chrome::card_text::prepare(&mut items, &[], size.width, self.scale, &self.cache);
+        menu.set_items(items);
+        menu.clamp_to_view(size, anchor);
         self.needs_you = Some(menu);
         self.window.request_redraw();
     }
@@ -1310,7 +1351,120 @@ impl TermWindow {
 
     /// Input while the needs-you list is open. `None`: not the list's
     /// business, handle it as usual.
+    fn inbox_input(&mut self, event: &WindowEvent, app: &mut AppCtx) -> Option<WindowOutcome> {
+        use crate::agent::inbox::{Change, Delivery};
+        use crate::chrome::inbox::{Action as Act, Editor};
+        let menu = self.needs_you.as_ref()?;
+        let layout = self.needs_you_layout(menu);
+        let (x, y) = self.pointer();
+        let menu = self.needs_you.as_mut()?;
+        let edit = menu.editor.as_mut()?;
+        let mut submit = false;
+        let mut cancel = false;
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.swallow_release = Some(event.physical_key);
+                if !edit.pending {
+                    if match_shortcut(&event.key_without_modifiers(), self.mods, cfg!(target_os = "macos"))
+                        == Some(Action::Paste)
+                    {
+                        if let Some(text) = app.clipboard().and_then(|c| c.get_text().ok()) {
+                            edit.insert(&text);
+                        }
+                    } else {
+                        match event.logical_key {
+                            Key::Named(NamedKey::Escape) => cancel = true,
+                            Key::Named(NamedKey::Enter) => submit = !event.repeat && self.mods.is_empty(),
+                            Key::Named(NamedKey::Backspace) => {
+                                edit.over_limit = false;
+                                edit.draft.pop();
+                            }
+                            Key::Named(NamedKey::ArrowUp) => edit.offset = edit.offset.saturating_sub(1),
+                            Key::Named(NamedKey::ArrowDown) => edit.offset += 1,
+                            _ if !self.mods.super_key() && !self.mods.control_key() => {
+                                edit.insert(event.text.as_deref().unwrap_or_default())
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => edit.insert(text),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = crate::chrome::wheel_px(delta, self.scale);
+                edit.offset = edit.offset.saturating_add_signed((dy / 21.0).round() as isize);
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                let [_, _, ok, back] = Editor::bounds(layout.panel);
+                submit = ok.contains(x, y);
+                cancel = back.contains(x, y) && edit.action != Act::Inspect;
+            }
+            WindowEvent::DroppedFile(_) | WindowEvent::Ime(_) | WindowEvent::MouseInput { .. } => {}
+            _ => return None,
+        }
+        self.window.request_redraw();
+        if edit.pending {
+            return Some(WindowOutcome::Nothing);
+        }
+        if submit && edit.opened.elapsed() >= crate::chrome::needs_you::ANSWER_SETTLE && menu.presented() {
+            let edit = menu.editor.as_mut()?;
+            if edit.action == Act::Inspect {
+                cancel = true;
+            } else if !edit.over_limit && !edit.draft.trim().is_empty() {
+                if edit.action == Act::Draft || (edit.action == Act::Reply && edit.warning.is_some()) {
+                    if app.clipboard().is_none_or(|c| c.set_text(edit.draft.clone()).is_err()) {
+                        edit.warning = Some("Clipboard unavailable. Your draft is still here.");
+                        return Some(WindowOutcome::Nothing);
+                    }
+                    if edit.action == Act::Draft && edit.warning.is_none() {
+                        let card = &edit.card;
+                        if let Some(pane) = card.pane && menu.items.iter().any(|item| matches!(item,
+                            ListItem::Entry(current) if current.pane == Some(pane) && current.session == card.session && current.stamp()==card.stamp())) {
+                            self.close_needs_you(Some(pane));
+                            return Some(WindowOutcome::JumpTo(pane));
+                        }
+                        edit.warning = Some("The session changed. Draft copied. Check the tab before pasting.");
+                    }
+                    return Some(WindowOutcome::Nothing);
+                }
+                if edit.action == Act::Reply {
+                    let (Some(ticket), Some(pane)) = (edit.card.update, edit.card.pane) else {
+                        return Some(WindowOutcome::Nothing);
+                    };
+                    let current = edit.card.record.as_ref().is_none_or(|r| app.inbox.records().contains(r));
+                    if !current || app.inbox.deliveries.contains_key(&ticket) {
+                        edit.warning = Some("This decision or session changed. Check the tab before replying.");
+                        return Some(WindowOutcome::Nothing);
+                    }
+                    edit.opened = Instant::now();
+                    edit.pending = true;
+                    let answer = edit.card.record.as_ref().map(|r| (r.id, r.version, edit.draft.clone()));
+                    app.inbox.deliveries.insert(
+                        ticket,
+                        Delivery { pane, session: edit.card.session.clone(), since: edit.opened, result: None, answer },
+                    );
+                    return Some(WindowOutcome::Followup { pane, ticket, text: edit.draft.clone() });
+                }
+                if let Some(r) = &edit.card.record {
+                    if app.inbox.edit(r.id, r.version, Change::Close, &edit.draft) {
+                        cancel = true;
+                    } else {
+                        edit.warning = Some("The log changed. Close this draft and check the latest entry.");
+                    }
+                }
+            }
+        }
+        if cancel {
+            menu.editor = None;
+            menu.invalidate_frame();
+        }
+        Some(WindowOutcome::Nothing)
+    }
+
     fn needs_you_input(&mut self, event: &WindowEvent, app: &mut AppCtx) -> Option<WindowOutcome> {
+        if self.needs_you.as_ref()?.editor.is_some() {
+            return self.inbox_input(event,app);
+        }
         self.needs_you.as_ref()?;
         // Where the list is, to keep what is selected in view.
         let size: winit::dpi::LogicalSize<f32> = self.window.inner_size().to_logical(self.scale as f64);
@@ -1399,6 +1553,11 @@ impl TermWindow {
                     Key::Named(NamedKey::ArrowRight) => menu.horizontal(1, size, anchor),
                     Key::Named(NamedKey::ArrowUp) => menu.step(-1, size, anchor),
                     Key::Named(NamedKey::ArrowDown) => menu.step(1, size, anchor),
+                    Key::Named(NamedKey::Enter) if event.repeat || !menu.presented() => {},
+                    Key::Named(NamedKey::Enter) if menu.selected_entry().is_some() && menu.selected_pane().is_none() => {
+                        menu.editor = Some(crate::chrome::inbox::Editor::new(menu.selected_entry()?.clone(),crate::chrome::inbox::Action::Inspect));
+                        menu.invalidate_frame();
+                    }
                     Key::Named(NamedKey::Enter) => {
                         let pane = menu.selected_pane();
                         self.close_needs_you(pane);
@@ -1406,6 +1565,16 @@ impl TermWindow {
                     },
                     Key::Named(NamedKey::Escape) => self.close_needs_you(None),
                     Key::Character(ref c) if menu.presented() && !event.repeat && !self.mods.intersects(ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT) => {
+                        if c.eq_ignore_ascii_case("r") && let Some(card) = menu.selected_entry() {
+                            use crate::chrome::inbox::{Action as Act, Editor};
+                            let action = if card.direct { Act::Reply }
+                                else if card.pane.is_some() && card.record.as_ref().is_none_or(|r|r.kind==crate::agent::inbox::Kind::Decision && r.outcome.is_none()) { Act::Draft }
+                                else { Act::Inspect };
+                            menu.editor = Some(Editor::new(card.clone(),action));
+                            menu.invalidate_frame();
+                            self.window.request_redraw();
+                            return Some(WindowOutcome::Nothing);
+                        }
                         match menu.key_answer(c, size, anchor) {
                             Some(ListHit::Answer(pane, answer)) => {
                                 return Some(menu.submission(pane, Response::Button(answer)).map_or(WindowOutcome::Nothing, WindowOutcome::Answer));
@@ -1429,7 +1598,63 @@ impl TermWindow {
                 }
                 let layout = self.needs_you_layout(menu);
                 if let Some(only) = layout.filter_hit(&menu.items, x, y) {
-                    return Some(WindowOutcome::FilterNeedsYou(only));
+                    let next = if matches!(menu.items.first(), Some(ListItem::Nav(_))) { !menu.changes_only } else { only };
+                    return Some(WindowOutcome::FilterNeedsYou(next));
+                }
+                if layout.viewport.contains(x, y)
+                    && menu.typing().is_none()
+                    && let Some((k, rect)) = layout.items.iter().enumerate().find(|(_, r)| r.contains(x, y))
+                {
+                    use crate::agent::inbox::Change;
+                    use crate::chrome::inbox::{Action as Act, Editor};
+                    match &menu.items[layout.first + k] {
+                        ListItem::Nav(nav) => {
+                            if let Some((view, _, _)) = nav.tabs(*rect).into_iter().find(|(_, _, r)| r.contains(x, y)) {
+                                let menu = self.needs_you.as_mut()?;
+                                menu.view = view;
+                                menu.show_changes(false);
+                                menu.offset = 0.0;
+                                menu.invalidate_frame();
+                                self.window.request_redraw();
+                            }
+                            return Some(WindowOutcome::Nothing);
+                        }
+                        ListItem::Entry(card) => {
+                            let action = card
+                                .actions(*rect)
+                                .into_iter()
+                                .find(|(_, r)| r.contains(x, y) && layout.shows(*r))
+                                .map_or(Act::Inspect, |(a, _)| a);
+                            let card = card.clone();
+                            self.window.request_redraw();
+                            match action {
+                                Act::Open => {
+                                    if let Some(pane) = card.pane {
+                                        self.close_needs_you(Some(pane));
+                                        return Some(WindowOutcome::JumpTo(pane));
+                                    }
+                                }
+                                Act::Pin => app.inbox.pin(&card.session, &card.title, &card.message),
+                                Act::Acknowledge | Act::Reopen => {
+                                    if let Some(r) = card.record {
+                                        app.inbox.edit(
+                                            r.id,
+                                            r.version,
+                                            if action == Act::Reopen { Change::Reopen } else { Change::Acknowledge },
+                                            "",
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    let menu = self.needs_you.as_mut()?;
+                                    menu.editor = Some(Editor::new(card, action));
+                                    menu.invalidate_frame();
+                                }
+                            }
+                            return Some(WindowOutcome::Nothing);
+                        }
+                        _ => {}
+                    }
                 }
                 let hit = list_hit(&layout, &menu.items, x, y);
                 if let Some(ListHit::Answer(pane, answer)) = hit {
@@ -1511,7 +1736,7 @@ impl TermWindow {
             if self.tab_search.is_some() { self.window.request_redraw(); }
             // The list belongs to the moment: it goes when the window does.
             self.tab_search = None;
-            self.needs_you = None;
+            if self.needs_you.as_ref().is_none_or(|m|m.editor.is_none()) { self.needs_you = None; }
             self.history = None;
         }
         if self.confirm.is_some() {
@@ -1747,6 +1972,10 @@ impl TermWindow {
             },
             #[cfg(unix)]
             PaneEvent::Codex(report, reply) => {
+                if let crate::agent::codex::Event::Delivery { ticket, accepted } = report.event {
+                    app.inbox.received(ticket, id, &format!("codex-{}", report.thread), accepted);
+                    return WindowOutcome::Nothing;
+                }
                 // An inherited socket in a detached shell is not proof
                 // that this pane is actually running the Codex launcher.
                 if matches!(report.event, crate::agent::codex::Event::Started { .. } | crate::agent::codex::Event::Ready) {
@@ -1811,7 +2040,7 @@ impl TermWindow {
                 return self.began_waiting(i, started);
             },
             PaneEvent::Hook(signal, session) => {
-                log::info!("hook: pane {i} {signal:?} session {session:?}");
+                log::debug!("hook: pane {i} {:?}", std::mem::discriminant(&signal));
                 let now = Instant::now();
                 let started = self.tabs.get_mut(i).is_some_and(|p| p.status_mut().on_hook_from(now, session.as_deref(), signal));
                 return self.began_waiting(i, started);

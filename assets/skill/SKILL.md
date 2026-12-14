@@ -19,17 +19,27 @@ they print an error and exit non-zero, so skip them there.
 |---|---|
 | `ridge notify "Deploy finished"` | A notification, and the tab marked as needing them, with that text in the needs-you list |
 | `ridge status working` | The tab's spinner |
-| `ridge status done` | The tab goes green: finished |
+| `ridge status done` | Marks the end of a turn |
 | `ridge status failed "tests broke"` | The tab goes red, with the reason |
 | `ridge status clear` | Back to a plain tab |
 | `ridge ask "Ship it?" "Yes" "Not yet"` | A question with buttons in the needs-you list; prints the answer picked |
 | `ridge tab name "API agent"` | This tab is called that (no name: back to the one Ridge works out) |
 | `ridge tab new --dir ~/app -- npm run dev` | Requests a new tab in that folder. The person must click Run before the command starts. |
 
+## Non-blocking decisions
+
+If the person wants a decision log, put each open decision on its own
+line in the final message, for example `DECISION: Keep the fallback for
+one more release?` A bulleted list under **Open decisions** works too.
+Ridge can keep these in Needs You while you continue independent work.
+Use stable wording until the question is answered. Omit secrets, as
+the decision text is stored locally. Use the normal permission prompt
+for approvals. An open decision never grants permission.
+
 ## When to use them
 
 - **Your own turn needs none of this.** Ridge tracks working,
-  waiting and finished states for Claude Code and Codex. Do not wrap your turn
+  waiting and idle states for Claude Code and Codex. Do not wrap your turn
   in `ridge status`.
 - **Long-running commands you start**, such as a build, a test run or a
   deploy in a script or another tab: have the script report itself.

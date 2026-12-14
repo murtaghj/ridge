@@ -6,7 +6,8 @@ use crate::agent::sessions;
 use crate::platform::macos_notify::notification_text;
 use crate::platform::{PowerAssertion, set_dock_badge};
 use crate::agent::persistence::{self, SaveTimer};
-use crate::chrome::needs_you::{list_items, with_plan};
+use crate::chrome::needs_you::with_plan;
+use crate::chrome::inbox::items as inbox_items;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
@@ -632,7 +633,9 @@ impl App {
         self.offer_claude_addon();
         let rows = self.agent_rows();
         self.ctx.last_look.retain_current(&rows);
-        let waiting = board::waiting_count(&rows);
+        self.ctx.inbox.sync(&rows);
+        let tracked = rows.iter().filter(|r| r.mark == crate::agent::status::Mark::Failed && r.source.update.as_ref().is_some_and(|u| u.failure)).count();
+        let waiting = board::waiting_count(&rows).saturating_sub(tracked) + self.ctx.inbox.attention();
         let now = Instant::now();
         if board::any_working(&rows) {
             self.last_working = Some(now);
@@ -647,7 +650,7 @@ impl App {
             set_dock_badge(waiting);
         }
         let any_open = self.windows.values().any(TermWindow::needs_you_open);
-        let items = if any_open { with_plan(list_items(&rows), self.plan_text()) } else { Vec::new() };
+        let items = if any_open { with_plan(inbox_items(&rows, &self.ctx.inbox), self.plan_text()) } else { Vec::new() };
         for window in self.windows.values_mut() {
             window.keep_buttons_placed();
             window.set_board(waiting, awake);
@@ -691,17 +694,21 @@ impl App {
             WindowOutcome::OpenNeedsYou => {
                 #[cfg(unix)]
                 { self.local_budget = Default::default(); }
-                let items = with_plan(list_items(&self.agent_rows()), self.plan_text());
+                let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
                     window.open_needs_you(items, &self.ctx.last_look);
                 }
             },
             WindowOutcome::FilterNeedsYou(changes) => {
-                let items = with_plan(list_items(&self.agent_rows()), self.plan_text());
+                let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
                     window.filter_needs_you(changes, items);
                 }
             },
+            WindowOutcome::Followup { pane, ticket, text } => {
+                let sent = self.windows.values_mut().any(|win| win.followup(pane,ticket,&text));
+                if !sent && let Some(d) = self.ctx.inbox.deliveries.get_mut(&ticket) { d.result = Some(false); }
+            }
             WindowOutcome::JumpNext => {
                 let current = self.windows.get(&from).and_then(TermWindow::active_pane);
                 if let Some(pane) = board::next_jump(&self.agent_rows(), current) {
@@ -866,7 +873,14 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         let Some(window) = self.windows.get_mut(&wid) else { return };
+        let observe = matches!(&event, crate::events::PaneEvent::Hook(crate::agent::hooks::HookSignal::Summary(_) | crate::agent::hooks::HookSignal::Failed(_), _));
+        #[cfg(unix)]
+        let observe = observe || matches!(&event, crate::events::PaneEvent::Codex(report, _) if matches!(report.event, crate::agent::codex::Event::Summary{..} | crate::agent::codex::Event::Failed(_)));
         let outcome = window.pane_event(id, event, &mut self.ctx);
+        // A subsequent turn can arrive in this same event loop batch.
+        if observe && let Some(row) = window.agent_rows(Instant::now()).iter().find(|r|r.pane==id) {
+            self.ctx.inbox.observe(row);
+        }
         self.apply(event_loop, wid, outcome);
     }
 

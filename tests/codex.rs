@@ -150,7 +150,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
     let mut grants = Grants::default();
     let mut status = PaneStatus::default();
     let mut seen = Vec::new();
-    for mode in ["question", "command", "file", "native", "resume"] {
+    for mode in ["question", "command", "file", "native", "resume", "reply"] {
         let mut cmd = Command::new("python3");
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -168,6 +168,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
         let mut answered = false;
         let mut used = false;
         let mut stopped = false;
+        let mut accepted = false;
         status.set_agent(Some("codex".into()));
         let mut ready = false;
         let mut opened = false;
@@ -195,9 +196,22 @@ fn actual_codex_terminal_and_needs_you_menu() {
             let stop = match mode {
                 "command" => answered && matches!(event, Event::Idle),
                 "resume" => matches!(event, Event::Usage(_)),
-                _ => matches!(event, Event::Finished),
+                "reply" => matches!(event,Event::Summary{info,..} if info.text=="RIDGE_BLUE_ACCEPTED"),
+                _ => matches!(event, Event::Finished | Event::Summary { .. }),
             };
+            let offer = mode=="reply" && matches!(event,Event::Summary{info,direct:true} if info.decisions==["Blue or green?"]);
+            if matches!(event,Event::Delivery{ticket:91,accepted:true}) { accepted=true; }
             report.apply(now, &mut status, &grants, id, reply);
+            if offer {
+                let source = status.source();
+                assert!(source.can_reply && !answered && status.request_id().is_none());
+                let update = source.update.unwrap().id;
+                assert!(status.take_followup(update+1).is_none());
+                let socket = status.take_followup(update).unwrap();
+                assert!(socket.send(r#"[91,"RIDGE_REPLY_BLUE"]"#));
+                assert!(status.take_followup(update).is_none());
+                answered = true;
+            }
             if connected {
                 assert_eq!(status.codex_link(), Some(ridge::agent::status::CodexLink::Ready));
                 assert!(status.session().is_none());
@@ -298,6 +312,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
         assert!(exit.success() && opened && used && stopped && status.session().is_none());
         assert_eq!(status.codex_link(), Some(ridge::agent::status::CodexLink::Standalone));
         assert_eq!(answered, mode != "resume");
+        assert_eq!(accepted, mode == "reply");
     }
 }
 

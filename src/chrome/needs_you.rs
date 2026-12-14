@@ -15,6 +15,8 @@ use crate::pane::PaneId;
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // short-lived per-frame list; boxing would touch every consumer
 pub enum ListItem {
+    Nav(super::inbox::Nav),
+    Entry(super::inbox::Card),
     Header(&'static str),
     /// A team's rows follow.
     Team(TeamHead),
@@ -131,7 +133,7 @@ impl ListMetrics {
 pub const EMPTY_TEXT: &str = "Nothing needs you";
 
 /// Agents the user is waited on by (longest wait first) under NEEDS YOU,
-/// those that finished under FINISHED, then the working ones under
+/// those whose turns ended under IDLE, then the working ones under
 /// WORKING. Idle agents and plain shells aren't listed.
 pub fn list_items(rows: &[AgentRow]) -> Vec<ListItem> {
     use crate::agent::status::Mark;
@@ -168,7 +170,7 @@ pub fn list_items(rows: &[AgentRow]) -> Vec<ListItem> {
         }
     };
     section("NEEDS YOU", waiting, &mut items);
-    section("FINISHED", finished, &mut items);
+    section("IDLE", finished, &mut items);
     items.extend(calm);
     section("WORKING", working, &mut items);
     items
@@ -208,7 +210,7 @@ struct Target {
 /// What was actually displayed, shared across windows for this run only.
 /// The request identity distinguishes even identical consecutive prompts.
 #[derive(Clone, Default)]
-pub struct LastLook(std::collections::HashMap<PaneId, Seen>);
+pub struct LastLook(std::collections::HashMap<PaneId, Seen>, pub(super) std::collections::HashMap<(bool, u64), u64>);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Seen {
@@ -229,20 +231,26 @@ impl Seen {
 }
 
 impl LastLook {
-    fn knows(&self, row: &AgentRow) -> bool {
+    pub(super) fn knows(&self, row: &AgentRow) -> bool {
         self.0.get(&row.pane).is_some_and(|s| *s == Seen::of(row))
     }
 
     /// Drop closed panes and invalidate a previous turn even if this agent
     /// is working again by the time the list reopens.
     pub fn retain_current(&mut self, rows: &[AgentRow]) {
+        self.1.retain(|(record,id), _| *record || rows.iter().any(|r| r.source.update.as_ref().is_some_and(|u| u.id == *id)));
         if self.0.is_empty() { return; }
         self.0.retain(|pane, stamp| rows.iter().find(|r| r.pane == *pane).is_some_and(|r| *stamp == Seen::of(r)));
     }
 
     pub fn record(&mut self, menu: &NeedsYouMenu, layout: &DropdownLayout) {
-        if menu.review.is_some() { return; }
+        if menu.review.is_some() || menu.editor.is_some() { return; }
         for (i, rect) in layout.items.iter().enumerate() {
+            if let ListItem::Entry(card) = &menu.items[layout.first + i]
+                && layout.shows(Rect { h: rect.h.min(105.0), ..*rect }) {
+                let (key, version) = card.stamp();
+                self.1.insert(key, version);
+            }
             let ListItem::Row(row) = &menu.items[layout.first + i] else { continue };
             // A sliver at the edge is not a visit. For oversized cards
             // count the title and opening lines, which can fit together.
@@ -257,6 +265,9 @@ impl LastLook {
 }
 
 pub struct NeedsYouMenu {
+    pub view: super::inbox::View,
+    pub age_wake: Instant,
+    pub editor: Option<super::inbox::Editor>,
     pub last_look: LastLook,
     pub changes_only: bool,
     pub change_count: usize,
@@ -284,7 +295,7 @@ impl NeedsYouMenu {
     /// Opens with the first row selected.
     pub fn new(items: Vec<ListItem>) -> NeedsYouMenu {
         let change_count = items.iter().filter(|i| matches!(i, ListItem::Row(_))).count();
-        let mut menu = NeedsYouMenu { last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
+        let mut menu = NeedsYouMenu { age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
         menu.selected = menu.rows().first().copied();
         menu
     }
@@ -300,6 +311,11 @@ impl NeedsYouMenu {
     /// Freeze the previous look for this visit. Recording a new frame
     /// must never make a card disappear while the user is reading it.
     pub fn filtered(&mut self, items: Vec<ListItem>) -> Vec<ListItem> {
+        if matches!(items.first(), Some(ListItem::Nav(_))) {
+            let (visible, count) = super::inbox::filtered(items, self.view, &self.last_look, self.changes_only);
+            self.change_count = count;
+            return visible;
+        }
         let changed = items.iter().filter_map(|item| match item {
             ListItem::Row(row) if !self.last_look.knows(row) => Some(row),
             _ => None,
@@ -343,6 +359,11 @@ impl NeedsYouMenu {
 
     pub fn frame_presented(&mut self, layout: &DropdownLayout, drawn: Instant, now: Instant) {
         self.frame_drawn = Some(drawn);
+        if self.editor.is_some() {
+            self.visible_since.clear();
+            self.presented = true;
+            return;
+        }
         let old = std::mem::take(&mut self.visible_since);
         for (k, rect) in layout.items.iter().enumerate() {
             let ListItem::Row(row) = &self.items[layout.first + k] else { continue };
@@ -394,7 +415,7 @@ impl NeedsYouMenu {
     }
 
     pub fn submission_at(&self, pane: PaneId, response: Response, now: Instant) -> Option<Submission> {
-        if !self.presented || self.review.is_some() {
+        if !self.presented || self.review.is_some() || self.editor.is_some() {
             return None;
         }
         let request = self.items.iter().find_map(|item| match item {
@@ -450,13 +471,14 @@ impl NeedsYouMenu {
 
     /// The indexes of the rows among `items`.
     fn rows(&self) -> Vec<usize> {
-        (0..self.items.len()).filter(|&i| matches!(self.items[i], ListItem::Row(_))).collect()
+        (0..self.items.len()).filter(|&i| matches!(self.items[i], ListItem::Row(_) | ListItem::Entry(_))).collect()
     }
 
     /// Replace the items, keeping the selection on the same pane if it's
     /// still listed.
     pub fn set_items(&mut self, items: Vec<ListItem>) {
         let pane = self.selected_pane();
+        let entry = self.selected_entry().map(|c| c.stamp().0);
         self.presented = false;
         // A new question in the same pane voids what was typed to the old one.
         let old = std::mem::replace(&mut self.items, items);
@@ -474,7 +496,11 @@ impl NeedsYouMenu {
             self.typing = None;
         }
         let rows = self.rows();
-        let same = rows.iter().copied().find(|&i| matches!(&self.items[i], ListItem::Row(r) if Some(r.pane) == pane));
+        let same = rows.iter().copied().find(|&i| match &self.items[i] {
+            ListItem::Entry(c) => Some(c.stamp().0) == entry,
+            ListItem::Row(r) => entry.is_none() && Some(r.pane)==pane,
+            _ => false,
+        });
         self.selected = same.or(rows.first().copied());
         // An answer is typed to a question: no question, no typing.
         let asking = |pane: PaneId| self.items.iter().any(|item| matches!(item, ListItem::Row(r) if r.pane == pane && has_choices(r)));
@@ -525,7 +551,7 @@ impl NeedsYouMenu {
     pub fn horizontal(&mut self, delta: i32, window: LogicalSize<f32>, anchor_right: f32) {
         let Some(at) = self.selected else { return };
         let Some(next) = at.checked_add_signed(delta.signum() as isize) else { return };
-        if !matches!(self.items.get(next), Some(ListItem::Row(_))) { return; }
+        if !matches!(self.items.get(next), Some(ListItem::Row(_) | ListItem::Entry(_))) { return; }
         let p = place(window, anchor_right, &self.items);
         if let (Some(a), Some(b)) = (p.rects.get(at), p.rects.get(next)) && a.y == b.y {
             self.selected = Some(next);
@@ -556,14 +582,15 @@ impl NeedsYouMenu {
             let (top, end) = (p.to_show_top(r.y), p.to_show_bottom(r.y + r.h));
             if end < from - EDGE { top.max(end) } else { top }
         };
-        let selected = self.selected.and_then(|at| match self.items.get(at) {
-            Some(ListItem::Row(row)) if at < p.rects.len() => Some((at, row)),
-            _ => None,
-        });
+        let selected = self.selected.filter(|&at| at < p.rects.len());
         let to = match selected {
-            Some((at, row)) => {
+            Some(at) => {
                 let card = p.rects[at];
-                let lines = button_lines(card, row);
+                let lines = match &self.items[at] {
+                    ListItem::Row(row) => button_lines(card, row),
+                    ListItem::Entry(entry) => entry.actions(card).into_iter().map(|(_,r)|r).collect(),
+                    _ => Vec::new(),
+                };
                 if delta > 0 && card.y + card.h > view_bottom + EDGE {
                     // The first line of buttons not wholly in view below, else the card's end.
                     Some(lines.iter().find(|r| r.y + r.h > view_bottom + EDGE).map_or(p.to_show_bottom(card.y + card.h), |r| down_to(*r)))
@@ -609,6 +636,10 @@ impl NeedsYouMenu {
     fn stops(&self, p: &Placed) -> Vec<(usize, Rect)> {
         let mut stops: Vec<(usize, Rect)> = Vec::new();
         for (at, (item, card)) in self.items.iter().zip(&p.rects).enumerate() {
+            if let ListItem::Entry(entry) = item {
+                stops.push((at,Rect{h:32.0,..*card}));
+                stops.extend(entry.actions(*card).into_iter().map(|(_,r)|(at,r)));
+            }
             if let ListItem::Row(row) = item {
                 stops.push((at, title_line(*card, row)));
                 stops.extend(button_lines(*card, row).into_iter().map(|r| (at, r)));
@@ -622,6 +653,10 @@ impl NeedsYouMenu {
     fn seen(&self, l: &DropdownLayout) -> Vec<usize> {
         (l.first..l.first + l.items.len())
             .filter(|&at| match &self.items[at] {
+                ListItem::Entry(entry) => {
+                    let rect = l.items[at-l.first];
+                    l.shows(Rect{h:32.0,..rect}) || entry.actions(rect).iter().any(|(_,r)|l.shows(*r))
+                }
                 ListItem::Row(row) => l.row_seen(at - l.first, row),
                 _ => false,
             })
@@ -704,10 +739,15 @@ impl NeedsYouMenu {
             .then_some(ListHit::Answer(row.pane, answer))
     }
 
+    pub fn selected_entry(&self) -> Option<&super::inbox::Card> {
+        if let ListItem::Entry(card) = self.items.get(self.selected?)? { Some(card) } else { None }
+    }
+
     pub fn selected_pane(&self) -> Option<PaneId> {
         match self.items.get(self.selected?)? {
             ListItem::Row(row) => Some(row.pane),
-            ListItem::Header(_) | ListItem::Team(_) | ListItem::Plan(_) => None,
+            ListItem::Entry(card) => card.pane,
+            _ => None,
         }
     }
 }
@@ -877,7 +917,10 @@ impl DropdownLayout {
     /// Reuse the heading, the scroll cue or the empty line. Drawing and
     /// hit testing share these bounds even when the first card is a team.
     pub fn filters(&self, items: &[ListItem]) -> Option<[Rect; 2]> {
-        let bar = if let Some(above) = self.above {
+        let bar = if self.first == 0 && matches!(items.first(),Some(ListItem::Nav(_))) {
+            let bar = *self.items.first()?;
+            Rect { y:bar.y+10.0, h:32.0, ..bar }
+        } else if let Some(above) = self.above {
             above
         } else if self.items.is_empty() && !self.more_below {
             self.footer?
@@ -886,7 +929,7 @@ impl DropdownLayout {
         } else { return None };
         if bar.w < 156.0 || bar.h < 22.0 { return None; }
         let h = (bar.h - 2.0).min(30.0);
-        let w = if bar.w >= 390.0 { 166.0 } else { 80.0 };
+        let w = if bar.w >= 390.0 && !(matches!(items.first(),Some(ListItem::Nav(_))) && (720.0..776.0).contains(&bar.w)) { 166.0 } else { 80.0 };
         let changes = Rect { x: bar.right() - w, y: bar.centre().1 - h / 2.0, w, h };
         Some([Rect { x: changes.x - 46.0, w: 46.0, ..changes }, changes])
     }
@@ -908,7 +951,7 @@ impl DropdownLayout {
         self.shows(Rect { y: top, h: inset.y + inset.h - top, ..inset })
     }
 
-    fn shows(&self, r: Rect) -> bool {
+    pub(crate) fn shows(&self, r: Rect) -> bool {
         let v = self.viewport;
         r.w > 0.0 && r.h > 0.0
             && r.x >= v.x - EDGE && r.right() <= v.right() + EDGE
@@ -1226,6 +1269,8 @@ pub(super) fn coverage(always: &str, hour: bool) -> String {
 fn item_height(item: &ListItem, w: f32) -> f32 {
     type L = ListMetrics;
     match item {
+        ListItem::Nav(nav) => nav.height(w),
+        ListItem::Entry(card) => card.height(),
         ListItem::Header(_) | ListItem::Team(_) => L::HEADER_H,
         ListItem::Plan(view) => plan_height(view, w),
         ListItem::Row(row) => row_parts(Rect { x: 0.0, y: 0.0, w, h: 0.0 }, row).h,
@@ -1237,6 +1282,7 @@ fn gap_above(before: Option<&ListItem>, item: &ListItem) -> f32 {
     type L = ListMetrics;
     match (before, item) {
         (None, _) => 0.0,
+        (Some(ListItem::Entry(_)), _) | (Some(ListItem::Row(_)), ListItem::Entry(_)) => L::CARD_GAP,
         (Some(ListItem::Row(_)), ListItem::Row(_)) => L::CARD_GAP,
         (Some(ListItem::Row(_)), _) => L::SECTION_GAP,
         _ => 0.0,
@@ -1334,7 +1380,7 @@ impl Placed {
 /// comes right before it.
 fn heading_of(items: &[ListItem], at: usize) -> usize {
     let mut lead = at;
-    while lead > 0 && !matches!(items[lead - 1], ListItem::Row(_)) {
+    while lead > 0 && !matches!(items[lead - 1], ListItem::Row(_) | ListItem::Entry(_)) {
         lead -= 1;
     }
     lead
@@ -1442,7 +1488,7 @@ pub(super) fn tracks(items: &[ListItem], width: f32) -> impl Iterator<Item = Tra
         let item = items.get(start)?;
         match item {
             ListItem::Team(head) => team = Some(head.hue),
-            ListItem::Header(_) => team = None,
+            ListItem::Header(_) | ListItem::Nav(_) | ListItem::Entry(_) => team = None,
             ListItem::Plan(_) => return None,
             ListItem::Row(_) => {},
         }
@@ -1450,7 +1496,8 @@ pub(super) fn tracks(items: &[ListItem], width: f32) -> impl Iterator<Item = Tra
         let room = (inner - if hue.is_some() { L::TEAM_INDENT } else { 0.0 }).max(0.0);
         let decision = |item: &ListItem| matches!(item, ListItem::Row(row) if !is_compact(row));
         let paired = room >= 2.0 * L::MIN_COLUMN + L::COLUMN_GAP
-            && decision(item) && items.get(start + 1).is_some_and(decision);
+            && ((decision(item) && items.get(start + 1).is_some_and(decision))
+                || matches!((item,items.get(start+1)), (ListItem::Entry(_),Some(ListItem::Entry(_)))));
         let width = if paired { (room - L::COLUMN_GAP) / 2.0 } else { room };
         let track = Track { start, width, paired, hue };
         start += if paired { 2 } else { 1 };
@@ -1546,13 +1593,14 @@ pub fn dropdown_layout_at(window: LogicalSize<f32>, anchor_right: f32, items: &[
         .iter()
         .zip(items)
         .filter(|(r, item)| match item {
+            ListItem::Entry(_) => r.y < view_top - EDGE,
             ListItem::Row(row) => title_line(**r, row).y < view_top - EDGE,
             _ => false,
         })
         .count();
     let above = (top_band > 0.0).then(|| line(inner.y, L::LINE_H));
     let (items, on) = (&items[first..], &p.on[first..]);
-    let hidden = items[shown..].iter().filter(|item| matches!(item, ListItem::Row(_))).count();
+    let hidden = items[shown..].iter().filter(|item| matches!(item, ListItem::Row(_) | ListItem::Entry(_))).count();
     let more_below = foot_band > 0.0;
     // The line at the foot: what more there is, or (empty) that nothing
     // waits. None at the end of the list: the cards reach the foot.
@@ -1621,6 +1669,7 @@ mod tests {
             provider: None,
             request: None,
             lines: None,
+            source: Default::default(),
             waiting_since: (status == Status::Waiting).then(|| Instant::now() - Duration::from_secs(mins * 60)),
             ask: None,
             answerable: false,
@@ -1660,7 +1709,7 @@ mod tests {
         rows[0].status = Status::Waiting;
         rows[0].mark = crate::agent::status::Mark::Done;
         assert!(!seen.knows(&rows[0]));
-        assert!(visit.filtered(list_items(&rows)).iter().any(|i| matches!(i, ListItem::Header("FINISHED"))));
+        assert!(visit.filtered(list_items(&rows)).iter().any(|i| matches!(i, ListItem::Header("IDLE"))));
         visit.show_changes(false);
         assert_eq!(visit.filtered(list_items(&rows)), list_items(&rows));
     }
@@ -1721,6 +1770,7 @@ mod tests {
                 ListItem::Header(text) => text.to_string(),
                 ListItem::Row(r) => r.pane.0.to_string(),
                 ListItem::Plan(_) => "plan".into(),
+                _ => unreachable!(),
             })
             .collect();
         // The team first (someone on it needs the user), the waiting member
@@ -1815,7 +1865,7 @@ mod tests {
         let rows = [done.clone(), asking.clone(), row(3, Status::Working, 0), row(4, Status::Working, 0)];
         let items = list_items(&rows);
         let heads: Vec<&str> = items.iter().filter_map(|i| if let ListItem::Header(h) = i { Some(*h) } else { None }).collect();
-        assert_eq!(heads, ["NEEDS YOU", "FINISHED", "WORKING"], "what is finished is not a question");
+        assert_eq!(heads, ["NEEDS YOU", "IDLE", "WORKING"], "what is finished is not a question");
         let l = dropdown_layout(LogicalSize::new(1200.0, 900.0), 1000.0, &items);
         let h = |pane: u64| l.items[items.iter().position(|i| matches!(i, ListItem::Row(r) if r.pane == PaneId(pane))).unwrap()];
         assert_eq!((h(1).h, h(3).h), (L::COMPACT_H, L::COMPACT_H));

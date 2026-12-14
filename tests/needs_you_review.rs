@@ -18,6 +18,7 @@ fn request(id: u64) -> AgentRow {
         provider: None,
         request: None,
         lines: None,
+        source: Default::default(),
         waiting_since: Some(Instant::now()),
         mark: Mark::Asking,
         ask: Some("Run the tests?".to_owned()),

@@ -1,0 +1,290 @@
+//! Integration checks for the inbox, using the same hook reports, live
+//! rows, layout and private storage that the application uses.
+use ridge::{
+    agent::{
+        board::AgentRow,
+        hooks::{self, HookSignal},
+        inbox::{Change, Delivery, Inbox, Kind, Summary},
+        status::PaneStatus,
+    },
+    chrome::{
+        inbox::{self, Action, View},
+        needs_you::{LastLook, ListItem, NeedsYouMenu},
+    },
+    pane::PaneId,
+};
+use std::time::Instant;
+use winit::{dpi::LogicalSize, window::WindowId};
+
+fn claude(input: &str) -> PaneStatus {
+    let mut s = PaneStatus::default();
+    s.set_agent(Some("claude".into()));
+    s.on_hook_from(
+        Instant::now(),
+        Some("alpha"),
+        HookSignal::Summary(Summary::capture(input)),
+    );
+    s
+}
+fn row(s: &PaneStatus) -> AgentRow {
+    AgentRow::from_status(PaneId(5), WindowId::from(1), "Auth".into(), s, Instant::now())
+}
+fn view(inbox: &Inbox, rows: &[AgentRow], view: View) -> NeedsYouMenu {
+    let mut menu = NeedsYouMenu::new(vec![]);
+    menu.view = view;
+    let items = menu.filtered(inbox::items(rows, inbox));
+    menu.set_items(items);
+    menu
+}
+fn cards(menu: &NeedsYouMenu) -> usize {
+    menu.items.iter().filter(|i| matches!(i, ListItem::Entry(_))).count()
+}
+
+#[test]
+fn end_of_turn_compacts_just_the_counts_and_bounded_text() {
+    let input = serde_json::json!({"hook_event_name":"Stop","session_id":"alpha","background_tasks":[{"name":"private task"},{}],"session_crons":[{"prompt":"private schedule"}],"last_assistant_message":format!("{}\nDECISION: Which path?", "λ".repeat(100_000))});
+    let small = hooks::compact(&input.to_string()).unwrap();
+    assert!(!small.contains("private"));
+    assert!(small.len() < 6000);
+    let Some(HookSignal::Summary(s)) = hooks::signal_from_hook(&small) else {
+        panic!()
+    };
+    assert_eq!((s.tasks, s.schedules), (Some(2), Some(1)));
+    assert_eq!(s.decisions, ["Which path?"]);
+    assert!(s.text.ends_with('…'));
+    assert_eq!(Summary::capture("Last message").tasks, None);
+    assert_eq!(
+        Summary::from_stop(&serde_json::json!({"background_tasks":[]}))
+            .unwrap()
+            .tasks,
+        Some(0)
+    );
+}
+
+#[test]
+fn explicit_decisions_only_and_multiple_markdown_bullets() {
+    let input = "Question?\n```\nDECISION: ignore\n```\n## Open decisions\n\n- Which path?\n* What time?\n1. Which path?\n\n## Notes\n- skip\n**Decision:** New name?";
+    assert_eq!(
+        Summary::capture(input).decisions,
+        ["Which path?", "What time?", "New name?"]
+    );
+    assert!(Summary::capture("Should we approve the command?").decisions.is_empty());
+}
+
+#[test]
+fn decision_survives_work_and_does_not_take_over_a_permission() {
+    let mut status = claude("DECISION: Keep legacy login?");
+    let mut inbox = Inbox::default();
+    inbox.observe(&row(&status));
+    status.on_hook(Instant::now(), HookSignal::Working);
+    let menu = view(&inbox, &[row(&status)], View::All);
+    assert_eq!(cards(&menu), 1);
+    assert!(menu.items.iter().any(|i| matches!(i, ListItem::Header("WORKING"))));
+    status.on_claude_permission(Instant::now(), "Allow?".into(), Some("Bash: echo hi".into()), None);
+    let menu = view(&inbox, &[row(&status)], View::All);
+    assert!(matches!(menu.items[1], ListItem::Row(_)));
+    assert!(matches!(&menu.items[2],ListItem::Entry(c) if !c.direct));
+    assert_eq!(cards(&view(&inbox, &[], View::Decisions)), 1);
+    assert_eq!(cards(&view(&inbox, &[], View::Incidents)), 0);
+}
+
+#[test]
+fn last_look_changes_only_after_the_card_has_been_drawn() {
+    let s = claude("DECISION: Keep legacy login?");
+    let mut inbox = Inbox::default();
+    let rows = [row(&s)];
+    inbox.sync(&rows);
+    let first = view(&inbox, &rows, View::All);
+    let mut last = LastLook::default();
+    last.record(&first, &first.layout(LogicalSize::new(1080., 720.), 900.));
+    let mut next = NeedsYouMenu::new(vec![]);
+    next.last_look = last;
+    next.show_changes(true);
+    let items = next.filtered(inbox::items(&rows, &inbox));
+    next.set_items(items);
+    assert_eq!(cards(&next), 0);
+    assert!(inbox.edit(1, 1, Change::Close, "Yes"));
+    next.view = View::History;
+    let items = next.filtered(inbox::items(&rows, &inbox));
+    next.set_items(items);
+    assert_eq!(cards(&next), 1);
+}
+
+#[test]
+fn pinning_never_needs_a_question_mark_or_a_live_reply_socket() {
+    let s = claude("Two approaches are possible.");
+    let mut inbox = Inbox::default();
+    let rows = [row(&s)];
+    inbox.sync(&rows);
+    assert_eq!(inbox.attention(), 0);
+    let menu = view(&inbox, &rows, View::All);
+    let card = menu.selected_entry().unwrap();
+    assert!(!card.direct);
+    inbox.pin(&card.session, &card.title, &card.message);
+    inbox.pin(&card.session, &card.title, &card.message);
+    assert_eq!(inbox.attention(), 1);
+    assert_eq!(cards(&view(&inbox, &rows, View::All)), 1);
+    assert_eq!(view(&inbox, &[], View::All).selected_pane(), None);
+}
+
+#[test]
+fn same_title_never_reattaches_a_closed_decision_to_another_session() {
+    let mut inbox = Inbox::default();
+    let mut s = claude("DECISION: Continue?");
+    inbox.observe(&row(&s));
+    s.on_hook(Instant::now(), HookSignal::Ended);
+    s.on_hook_from(Instant::now(), Some("beta"), HookSignal::Working);
+    assert_eq!(view(&inbox, &[row(&s)], View::Decisions).selected_pane(), None);
+    let resumed = claude("Something else.");
+    assert_eq!(
+        view(&inbox, &[row(&resumed)], View::Decisions).selected_pane(),
+        Some(PaneId(5))
+    );
+    assert_eq!(
+        view(&inbox, &[row(&resumed), row(&resumed)], View::Decisions).selected_pane(),
+        None
+    );
+}
+
+#[test]
+fn journal_layout_preserves_action_bounds_and_selection_at_different_widths() {
+    let s = claude("DECISION: Continue?");
+    let mut inbox = Inbox::default();
+    inbox.observe(&row(&s));
+    inbox.pin("other", "test", "Where?");
+    for w in [320., 390., 795., 1120., 1520.] {
+        let mut menu = view(&inbox, &[row(&s)], View::All);
+        let size = LogicalSize::new(w, 700.);
+        let layout = menu.layout(size, w);
+        let ListItem::Nav(ref nav) = menu.items[0] else {
+            panic!()
+        };
+        for (_, _, tab) in nav.tabs(layout.items[0]) {
+            assert!(tab.right() <= w);
+            if let Some([all, _]) = layout.filters(&menu.items) {
+                assert!(tab.y >= all.y + all.h || tab.right() <= all.x);
+            }
+        }
+        menu.step(1, size, w);
+        let card = menu.selected_entry().unwrap();
+        assert_eq!(card.pane, Some(PaneId(5)));
+        let rect = layout.items[menu.selected.unwrap()];
+        let buttons = card.actions(rect);
+        assert!(buttons.iter().any(|(a, _)| *a == Action::Open));
+        assert!(buttons.iter().all(|(_, b)| b.right() <= rect.right()));
+        let refreshed = menu.filtered(inbox::items(&[row(&s)], &inbox));
+        menu.set_items(refreshed);
+        assert_eq!(menu.selected_pane(), Some(PaneId(5)));
+    }
+}
+
+#[test]
+fn only_the_matching_acknowledgement_can_record_a_reply_once() {
+    let mut inbox = Inbox::default();
+    inbox.pin("codex-alpha", "Auth", "Which path?");
+    inbox.deliveries.insert(
+        7,
+        Delivery {
+            pane: PaneId(8),
+            since: Instant::now(),
+            result: None,
+            session: "codex-alpha".into(),
+            answer: Some((1, 1, "Blue".into())),
+        },
+    );
+    inbox.received(6, PaneId(8), "codex-alpha", true);
+    inbox.received(7, PaneId(9), "codex-alpha", true);
+    inbox.received(7, PaneId(8), "codex-beta", true);
+    assert_eq!(inbox.attention(), 1);
+    inbox.received(7, PaneId(8), "codex-alpha", true);
+    inbox.received(7, PaneId(8), "codex-alpha", false);
+    assert_eq!(inbox.records()[0].outcome.as_deref(), Some("Blue"));
+    assert_eq!(inbox.deliveries[&7].result, Some(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_history_survives_a_restart_and_does_not_store_the_whole_message() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mut inbox = Inbox::open(home.path());
+    let s = claude("Confidential context\nDECISION: Continue?");
+    inbox.observe(&row(&s));
+    assert!(inbox.edit(1, 1, Change::Close, "Keep it"));
+    let reopened = Inbox::open(home.path());
+    assert_eq!(reopened.records(), inbox.records());
+    let root = if cfg!(target_os = "macos") {
+        "Library/Application Support/Ridge"
+    } else {
+        ".local/share/ridge"
+    };
+    let path = home.path().join(root).join("inbox.json");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("Confidential"));
+    std::fs::write(&path, "broken").unwrap();
+    let mut damaged = Inbox::open(home.path());
+    damaged.pin("second", "test", "Test?");
+    assert!(damaged.unsaved);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
+}
+
+#[cfg(unix)]
+#[test]
+fn incidents_group_only_real_repeats_and_ack_is_separate_from_resolution() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mut a = Inbox::open(home.path());
+    let mut b = Inbox::open(home.path());
+    let mut status = claude("Tests passed");
+    for _ in 0..3 {
+        status.on_hook(Instant::now(), HookSignal::Failed("timeout".into()));
+        for _ in 0..10 {
+            a.sync(&[row(&status)]);
+        }
+    }
+    let record = &a.records()[0];
+    assert_eq!((record.kind, record.count), (Kind::Incident, 3));
+    let version = record.version;
+    assert!(a.edit(1, version, Change::Acknowledge, ""));
+    assert_eq!(a.attention(), 0);
+    b.pin("other", "Title", "Continue?");
+    assert!(!b.edit(1, version, Change::Close, "stale"));
+    let mut restart = Inbox::open(home.path());
+    assert_eq!(restart.records().len(), 2);
+    assert!(restart.records()[0].acknowledged.is_some());
+    assert!(restart.records()[0].outcome.is_none());
+    assert!(restart.edit(1, version + 1, Change::Close, "Resolved"));
+    assert_eq!(
+        Inbox::open(home.path()).records()[0].outcome.as_deref(),
+        Some("Resolved")
+    );
+}
+
+#[test]
+fn a_claude_draft_never_offers_direct_delivery_or_silently_truncates_a_paste() {
+    let s = claude("DECISION: Which release?");
+    let mut inbox = Inbox::default();
+    inbox.observe(&row(&s));
+    let menu = view(&inbox, &[row(&s)], View::All);
+    let card = menu.selected_entry().unwrap();
+    let layout = menu.layout(LogicalSize::new(1200., 720.), 1200.);
+    let actions = card.actions(layout.items[1]);
+    assert!(actions.iter().any(|(a, _)| *a == Action::Draft));
+    assert!(!actions.iter().any(|(a, _)| *a == Action::Reply));
+    let mut editor = inbox::Editor::new(card.clone(), Action::Draft);
+    assert_eq!(editor.submit_label(), "Copy & open");
+    editor.insert("Release 1.");
+    editor.insert(&"x".repeat(1200));
+    assert!(editor.over_limit);
+    assert_eq!(editor.draft, "Release 1.");
+}
+
+#[test]
+fn reopening_a_decision_keeps_its_previous_answer_in_history() {
+    let mut inbox = Inbox::default();
+    inbox.pin("one", "First", "Which colour?");
+    assert!(inbox.edit(1, 1, Change::Close, "Blue"));
+    assert!(inbox.edit(1, 2, Change::Reopen, ""));
+    assert_eq!(cards(&view(&inbox, &[], View::History)), 1);
+    assert_eq!(cards(&view(&inbox, &[], View::Decisions)), 1);
+    assert_eq!(inbox.records()[0].outcome.as_deref(), Some("Blue"));
+}

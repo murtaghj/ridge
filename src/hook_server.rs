@@ -61,7 +61,7 @@ impl HookServer {
                 }
                 if let Some((pane, report)) = crate::agent::codex::Report::decode(&message) {
                     use crate::agent::codex::Event;
-                    let reply = matches!(report.event, Event::Permission { .. } | Event::Patch(_) | Event::Questions(_))
+                    let reply = matches!(report.event, Event::Permission { .. } | Event::Patch(_) | Event::Questions(_) | Event::Summary { direct: true, .. })
                         .then(|| crate::events::Reply::new(stream));
                     proxy.send_to(pane, PaneEvent::Codex(Box::new(report), reply));
                     continue;

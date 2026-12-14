@@ -17,6 +17,11 @@ pub(super) struct Router<'a> {
     pane: &'a str,
     thread: String,
     turn: Option<String>,
+    last_message: Option<crate::agent::inbox::Summary>,
+    followup: Option<(UnixStream, u64)>,
+    delivery: Option<u64>,
+    starting: bool,
+    replies_enabled: bool,
     opening: Option<Value>,
     // Once a user request is forwarded, even a response we cannot
     // decode must never cause the same prompt to be sent a second time.
@@ -39,6 +44,11 @@ impl<'a> Router<'a> {
             pane,
             thread: String::new(),
             turn: None,
+            last_message: None,
+            followup: None,
+            delivery: None,
+            starting: false,
+            replies_enabled: std::env::var("RIDGE_CODEX_REPLIES").as_deref() == Ok("1"),
             opening: None,
             submitted: false,
             ready: false,
@@ -105,7 +115,72 @@ impl<'a> Router<'a> {
             .map(|c| (c.as_raw_fd(), self.serial))
     }
 
+    pub fn followup_fd(&self) -> Option<(RawFd, u64)> {
+        self.followup
+            .as_ref()
+            .map(|(stream, serial)| (stream.as_raw_fd(), *serial))
+    }
+
+    // A one-shot socket issued only for the most recently completed
+    // foreground turn. It cannot resolve a request or write to the TUI.
+    pub fn followup(&mut self) -> Option<Value> {
+        let (stream, _) = self.followup.take()?;
+        if self.starting
+            || self.turn.is_some()
+            || self.opening.is_some()
+            || self.pending.is_some()
+            || !self.native.is_empty()
+            || !self.queued.is_empty()
+            || self.delivery.is_some()
+        {
+            return None;
+        }
+        let mut line = String::new();
+        stream
+            .take(MAX_MESSAGE + 1)
+            .read_to_string(&mut line)
+            .ok()?;
+        if line.len() as u64 > MAX_MESSAGE || !line.ends_with('\n') {
+            return None;
+        }
+        let (ticket, text): (u64, String) = serde_json::from_str(&line).ok()?;
+        if text.trim().is_empty()
+            || text.chars().count() > 1200
+            || text.chars().any(char::is_control)
+        {
+            return None;
+        }
+        self.delivery = Some(ticket);
+        Some(
+            json!({"id":format!("ridge.reply.{ticket}"), "method":"turn/start",
+            "params":{"threadId":self.thread, "input":[{"type":"text","text":text,"text_elements":[]}]}}),
+        )
+    }
+
+    pub fn delivery_response(&mut self, text: &str) -> bool {
+        let Some(ticket) = self.delivery else {
+            return false;
+        };
+        if !text.contains("ridge.reply.") {
+            return false;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return false;
+        };
+        if v["id"] != format!("ridge.reply.{ticket}") || !v["method"].is_null() {
+            return false;
+        }
+        self.delivery = None;
+        let accepted = v["error"].is_null()
+            && v["result"]["turn"]["id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+        self.tell(Event::Delivery { ticket, accepted });
+        true
+    }
+
     fn reset_requests(&mut self) {
+        self.followup = None;
         self.pending = None;
         self.queued.clear();
         self.native.clear();
@@ -193,10 +268,25 @@ impl<'a> Router<'a> {
                 {
                     return true;
                 }
+                self.followup = None;
                 self.submitted = true;
                 self.opening = Some(id.clone())
             }
-            Some("turn/start") => self.submitted = true,
+            Some(
+                "turn/start"
+                | "turn/steer"
+                | "thread/unsubscribe"
+                | "thread/rollback"
+                | "thread/compact/start",
+            ) => {
+                if v["params"]["threadId"] == self.thread {
+                    self.followup = None;
+                    if v["method"] == "turn/start" {
+                        self.starting = true;
+                    }
+                }
+                self.submitted = true;
+            }
             None if !id.is_null() => {
                 if self.answered.contains(id) {
                     return false;
@@ -216,6 +306,8 @@ impl<'a> Router<'a> {
         if thread["ephemeral"] == true || !thread["parentThreadId"].is_null() {
             return;
         }
+        self.starting = false;
+        self.last_message = None;
         self.thread = id.to_string();
         self.turn = None;
         self.reset_requests();
@@ -290,6 +382,9 @@ impl<'a> Router<'a> {
             && (method.ends_with("/requestApproval")
                 || method.ends_with("/requestUserInput")
                 || method == "mcpServer/elicitation/request");
+        if input {
+            self.followup = None;
+        }
         if p["threadId"] != self.thread {
             if input {
                 self.native_request(id);
@@ -304,6 +399,8 @@ impl<'a> Router<'a> {
         let event = match method {
             "thread/name/updated" => Event::Title(p["threadName"].as_str().map(str::to_owned)),
             "turn/started" => {
+                self.starting = false;
+                self.last_message = None;
                 self.reset_requests();
                 self.turn = p["turn"]["id"].as_str().map(str::to_owned);
                 Event::Working
@@ -312,7 +409,13 @@ impl<'a> Router<'a> {
                 if self.turn.as_ref().is_some_and(|t| p["turn"]["id"] != *t) {
                     return;
                 }
-                self.turn = None;
+                let matched = self.turn.take().is_some();
+                let safe = matched
+                    && self.pending.is_none()
+                    && self.queued.is_empty()
+                    && self.native.is_empty()
+                    && self.opening.is_none()
+                    && self.delivery.is_none();
                 self.reset_requests();
                 match p["turn"]["status"].as_str() {
                     Some("failed") => Event::Failed(crate::agent::hooks::cleaned(
@@ -322,12 +425,25 @@ impl<'a> Router<'a> {
                         220,
                     )),
                     Some("interrupted" | "cancelled" | "canceled") => Event::Idle,
+                    Some("completed") if matched && self.last_message.is_some() => {
+                        let info = self.last_message.take().unwrap();
+                        let direct = safe && self.replies_enabled && !self.starting;
+                        if let Some(stream) = self.emit(Event::Summary { info, direct }) {
+                            if direct {
+                                self.serial = self.serial.wrapping_add(1);
+                                self.followup = Some((stream, self.serial));
+                            }
+                            return;
+                        }
+                        Event::Finished
+                    }
                     Some("completed") => Event::Finished,
                     _ => Event::Waiting("Check the turn result in Codex".into()),
                 }
             }
             "thread/status/changed" => match p["status"]["type"].as_str() {
                 Some("active") if self.pending.is_none() && self.native.is_empty() => {
+                    self.followup = None;
                     if p["status"]["activeFlags"].as_array().is_some_and(|flags| {
                         flags
                             .iter()
@@ -364,6 +480,14 @@ impl<'a> Router<'a> {
                 return;
             }
             "item/completed" => {
+                if self.turn.is_some()
+                    && p["turnId"].as_str() == self.turn.as_deref()
+                    && p["item"]["type"] == "agentMessage"
+                    && p["item"]["phase"] != "commentary"
+                    && let Some(text) = p["item"]["text"].as_str().filter(|s| !s.trim().is_empty())
+                {
+                    self.last_message = Some(crate::agent::inbox::Summary::capture(text));
+                }
                 if let Some(key) = p["item"]["id"].as_str() {
                     self.files.remove(key);
                     self.queued.retain(|(_, r)| r.item != key);
@@ -429,6 +553,79 @@ mod tests {
         c.read_to_string(&mut text).unwrap();
         (text, c)
     }
+    fn offered(dir: &Path) -> (Router<'_>, UnixListener, UnixStream) {
+        let (mut r, listener) = setup(dir);
+        listener.set_nonblocking(true).unwrap();
+        r.replies_enabled = true;
+        read(&listener);
+        r.server(r#"{"method":"turn/started","params":{"threadId":"first","turn":{"id":"one"}}}"#);
+        read(&listener);
+        r.server(r#"{"method":"item/completed","params":{"threadId":"first","turnId":"one","item":{"type":"agentMessage","text":"DECISION: Keep?"}}}"#);
+        r.server(r#"{"method":"item/completed","params":{"threadId":"first","turnId":"one","item":{"type":"agentMessage","text":"noise","phase":"commentary"}}}"#);
+        r.server(r#"{"method":"item/completed","params":{"threadId":"second","turnId":"one","item":{"type":"agentMessage","text":"foreign"}}}"#);
+        r.server(r#"{"method":"turn/completed","params":{"threadId":"first","turn":{"id":"one","status":"completed"}}}"#);
+        let (summary, c) = read(&listener);
+        assert!(
+            summary.contains("Keep?") && !summary.contains("noise") && !summary.contains("foreign")
+        );
+        assert!(r.followup_fd().is_some());
+        (r, listener, c)
+    }
+
+    #[test]
+    fn followup_is_a_single_bound_turn_and_only_its_own_response_is_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, listener, mut c) = offered(dir.path());
+        c.write_all(b"[45,\"allow\"]\n").unwrap();
+        drop(c);
+        let request = r.followup().unwrap();
+        assert_eq!(request["method"], "turn/start");
+        assert_eq!(request["params"]["threadId"], "first");
+        assert_eq!(request["params"]["input"][0]["text"], "allow");
+        assert!(r.followup().is_none());
+        assert!(r.answer().is_none());
+        assert!(!r.delivery_response(r#"{"id":"ridge.reply.44","result":{}}"#));
+        assert!(r.delivery_response(r#"{"id":"ridge.reply.45","result":{"turn":{"id":"two"}}}"#));
+        assert!(read(&listener).0.contains("\"accepted\":true"));
+    }
+
+    #[test]
+    fn stale_and_competing_replies_never_start_another_turn() {
+        for event in [
+            r#"{"method":"thread/resume","id":43,"params":{"threadId":"second"}}"#,
+            r#"{"method":"turn/start","id":43,"params":{"threadId":"first"}}"#,
+            r#"{"method":"turn/started","params":{"threadId":"first","turn":{"id":"new"}}}"#,
+            r#"{"method":"thread/status/changed","params":{"threadId":"first","status":{"type":"active","activeFlags":["waitingOnApproval"]}}}"#,
+            r#"{"method":"item/commandExecution/requestApproval","id":66,"params":{"threadId":"first","turnId":"two","command":"test"}}"#,
+            r#"{"method":"item/tool/requestUserInput","id":65,"params":{"threadId":"second","turnId":"two"}}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut r, _listener, mut c) = offered(dir.path());
+            c.write_all(b"[1,\"unsafe\"]\n").unwrap();
+            drop(c);
+            if event.contains("thread/resume") || event.contains("\"turn/start\"") {
+                r.client(event);
+            } else {
+                r.server(event);
+            }
+            assert!(
+                r.followup_fd().is_none() && r.followup().is_none(),
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn neither_approval_words_nor_truncated_messages_are_replies() {
+        for text in ["allow\n", "[3,\"ok\"]", "[4,\"\\n\"]\n", "[1,\" \"]\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut r, _listener, mut c) = offered(dir.path());
+            c.write_all(text.as_bytes()).unwrap();
+            drop(c);
+            assert!(r.followup().is_none());
+        }
+    }
+
     #[test]
     fn an_unrecognized_open_reply_must_not_replay_the_prompt() {
         let mut r = Router::new(Path::new("unused"), "1");

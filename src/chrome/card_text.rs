@@ -50,6 +50,24 @@ pub fn prepare(
         let width = track.width;
         for i in track.start..=track.start + usize::from(track.paired) {
             let (measured, remaining) = items.split_at_mut(i);
+            if let ListItem::Entry(card) = &mut remaining[0] {
+                card.measured = (width.to_bits(),scale.to_bits());
+                if let Some(ListItem::Entry(old)) = previous.get(i)
+                    && old.measured == card.measured && old.message == card.message && old.context == card.context {
+                    card.lines.clone_from(&old.lines);
+                    card.subject_lines = old.subject_lines;
+                    continue;
+                }
+                let room = (width - 40.0).max(1.0);
+                let font = Font { face: Face::Interface, cache, scale, size: L::OPTION_PX };
+                let has_context = !card.context.is_empty() && card.context != card.message;
+                card.lines = font.wrap(&card.message,room,room,if has_context {2} else {4},false);
+                card.subject_lines = card.lines.len();
+                if has_context {
+                    card.lines.extend(font.wrap(&card.context,room,room,2,false));
+                }
+                continue;
+            }
             let ListItem::Row(row) = &mut remaining[0] else {
                 continue;
             };

@@ -17,7 +17,7 @@ pub const USAGE: &str = "usage:
                                       view or configure a local monthly estimate
   ridge notify <text>                 say this tab needs you
   ridge status working                show the tab as working
-  ridge status done                   show it as finished
+  ridge status done                   mark the end of a turn
   ridge status failed [why]           show it as failed
   ridge status clear                  back to a plain tab
   ridge ask <question> <a> <b> [...]  ask in the needs-you list (2 to 4 options); prints the answer

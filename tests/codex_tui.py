@@ -50,7 +50,7 @@ class LocalModel(BaseHTTPRequestHandler):
         main = bool(data.get("tools"))
         if main:
             skills.append("/ridge/SKILL.md" in json.dumps(data))
-        if main and not tools and mode != "resume":
+        if main and not tools and mode not in ("resume","reply"):
             tools.append(mode)
             if mode in ("question", "native"):
                 options = [dict(label=name, description=name + " only")
@@ -73,9 +73,17 @@ class LocalModel(BaseHTTPRequestHandler):
             for item in data.get("input", []):
                 if item.get("type") == "function_call_output":
                     answers.append(item["output"])
+            output_text = "RIDGE_TEST_OK"
+            if main and mode == "reply":
+                turns = [json.dumps(item) for item in data.get("input", []) if item.get("role") == "user"]
+                if turns and "RIDGE_REPLY_BLUE" in turns[-1]:
+                    assert any("local-test" in turn for turn in turns[:-1])
+                    output_text = "RIDGE_BLUE_ACCEPTED"
+                else:
+                    output_text = "DECISION: Blue or green?"
             emit("response.output_item.done", item=dict(
                 type="message", id="msg_1", role="assistant",
-                content=[dict(type="output_text", text="RIDGE_TEST_OK")]))
+                content=[dict(type="output_text", text=output_text)]))
         usage = dict(input_tokens=3000, input_tokens_details=dict(cached_tokens=0),
                      output_tokens=20, output_tokens_details=dict(reasoning_tokens=0),
                      total_tokens=3020)
@@ -112,6 +120,8 @@ trust_level = "trusted"
                CODEX_HOME=str(codex), PATH=str(launcher.parent) + ":" + os.environ["PATH"],
                RIDGE_SOCKET=str(socket), RIDGE_PANE="9", RIDGE_BIN=str(ridge),
                TMPDIR=str(root) + "/", SHELL="/bin/zsh" if sys.platform == "darwin" else "/bin/bash", USER="qa")
+    if mode == "reply":
+        env["RIDGE_CODEX_REPLIES"] = "1"
     program = [ridge, "codex"] if mode == "command" else ["codex"]
     args = program + ["--no-alt-screen", "-c", "model_context_window=15000"]
     args.extend(["resume", *resume] if resume else
@@ -165,6 +175,8 @@ trust_level = "trusted"
                         break
         child.wait(timeout=2)
         assert stopped and child.returncode == 0, (mode, child.returncode, bytes(output[-360:]))
+        if mode == "reply":
+            assert b"RIDGE_REPLY_BLUE" in output and b"RIDGE_BLUE_ACCEPTED" in output
         if mode != "resume":
             assert any(skills), "Ridge skill missing from the local model's instructions"
         if mode in ("question", "native"):

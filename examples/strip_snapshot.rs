@@ -8,6 +8,7 @@
 //! `working` as the last argument shows agents working in the strip alone.
 //! `RIDGE_SNAPSHOT_TIP=tab:N|count|cup` shows that thing's tooltip.
 //! `RIDGE_SNAPSHOT_BUDGET=1` adds a simulated Claude monthly budget to the agents view.
+//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents` shows the agent inbox.
 //! `RIDGE_SNAPSHOT_WAITING=N` sets the badge count. `RIDGE_SNAPSHOT_PINNED=1` pins the cup.
 
 use std::fs::File;
@@ -41,7 +42,10 @@ fn main() {
     let agents = args.last().is_some_and(|a| a == "agents");
     let working = args.last().is_some_and(|a| a == "working");
     let mixed = agents && std::env::var("RIDGE_SNAPSHOT_ASK").as_deref() == Ok("codex");
-    let names: &[(&str, &str)] = if mixed {
+    let inbox_fixture = agents && std::env::var_os("RIDGE_SNAPSHOT_INBOX").is_some();
+    let names: &[(&str, &str)] = if inbox_fixture {
+        &[("claude","auth"), ("codex","payments"), ("codex","api"), ("claude","ridge")]
+    } else if mixed {
         &[("claude", "login"), ("codex", "ridge"), ("codex", "api"), ("claude", "ridge")]
     } else if working {
         &[("claude", "ridge"), ("codex", "api"), ("opencode", "infra"), ("gemini", "web")]
@@ -97,7 +101,16 @@ fn main() {
     use ridge::chrome::draw::{TabIcon, tab_icon};
     use ridge::render::icons::Icon;
     use ridge::agent::status::{Mark, Status};
-    let icons: Vec<TabIcon> = if mixed {
+    let icons: Vec<TabIcon> = if inbox_fixture {
+        (0..n).map(|i| {
+            let (state, mark) = match i {
+                1 => (Status::Waiting, Mark::Failed),
+                3 => (Status::Working, Mark::Asking),
+                _ => (Status::Waiting, Mark::Done),
+            };
+            tab_icon(state, mark, Some(names[i % names.len()].0), 2)
+        }).collect()
+    } else if mixed {
         let states = [
             (Status::Waiting, Mark::Asking), (Status::Waiting, Mark::Asking),
             (Status::Waiting, Mark::Done), (Status::Working, Mark::Asking),
@@ -181,6 +194,7 @@ fn main() {
             provider: ridge::agent::Provider::named(title.split(" — ").next().unwrap_or(title)),
             request: None,
             lines: None,
+            source: Default::default(),
             waiting_since: ask.map(|_| now - std::time::Duration::from_secs(mins * 60)),
             ask: ask.map(str::to_string),
             answerable: ask.is_some_and(|a| a.starts_with("Allow")),
@@ -262,6 +276,65 @@ fn main() {
                 ridge::agent::usage::Meter { label: "Week", used_pct: 2.0, note: Some("resets in 6d".to_string()) },
             ])
         })));
+        if let Ok(view) = std::env::var("RIDGE_SNAPSHOT_INBOX") {
+            use ridge::agent::inbox::{Inbox, Summary, Update};
+            use ridge::chrome::inbox::{self, View};
+            let mut decision = row(6, "claude — auth", "Review sign-in", Status::Waiting, 3, None);
+            decision.mark = ridge::agent::status::Mark::Done;
+            let mut info = Summary::capture(
+                "The migration passed in staging. Both paths are covered.\nDECISION: Keep legacy sign-in for one more release?",
+            );
+            info.tasks = Some(2);
+            decision.source.update = Some(Update::new(info, false));
+            let mut failure = row(7, "codex — payments", "Deploy", Status::Waiting, 2, None);
+            failure.mark = ridge::agent::status::Mark::Failed;
+            failure.source.update =
+                Some(Update::new(Summary::capture("Staging health check timed out. The rollout is paused."), true));
+            let mut latest = row(8, "codex — api", "Review checkout", Status::Waiting, 1, None);
+            latest.mark = ridge::agent::status::Mark::Done;
+            latest.source.update =
+                Some(Update::new(Summary::capture("The checkout tests passed. I left the release branch untouched."), false));
+            latest.source.can_reply = true;
+            let mut rows = vec![failure, decision, latest, rows.last().unwrap().clone()];
+            if view == "approval" {
+                rows.push(row(
+                    1,
+                    "claude — login",
+                    "Fix the login redirect",
+                    Status::Waiting,
+                    6,
+                    Some("Allow this command in Claude?"),
+                ));
+            }
+            let mut inbox = Inbox::default();
+            inbox.sync(&rows);
+            menu.view = match view.as_str() {
+                "decisions" => View::Decisions,
+                "incidents" => View::Incidents,
+                _ => View::All,
+            };
+            let mut items = inbox::items(&rows, &inbox);
+            items.push(menu.items.pop().unwrap());
+            let items = menu.filtered(items);
+            menu.set_items(items);
+            if view == "editor" {
+                use ridge::chrome::{
+                    inbox::{Action, Editor},
+                    needs_you::ListItem,
+                };
+                let card = menu
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        ListItem::Entry(c) if c.direct => Some(c.clone()),
+                        _ => None,
+                    })
+                    .unwrap();
+                let mut edit = Editor::new(card, Action::Reply);
+                edit.insert("Please run the staging tests as well.");
+                menu.editor = Some(edit);
+            }
+        }
         let anchor = layout.count.right();
         ridge::chrome::card_text::prepare(&mut menu.items, &[], width, SCALE, &cache);
         // Scrolled down this many points.

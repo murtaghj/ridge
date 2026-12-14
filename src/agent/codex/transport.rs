@@ -316,10 +316,12 @@ fn relay(
     let mut line = Vec::new();
     loop {
         let reply = router.reply_fd();
+        let followup = router.followup_fd();
         let mut fds = [
             fd(ws.get_ref().as_raw_fd()),
             fd(output.as_raw_fd()),
             fd(reply.map_or(-1, |(raw, _)| raw)),
+            fd(followup.map_or(-1, |(raw, _)| raw)),
         ];
         let timeout = if matches!(startup, Startup::Ready) {
             -1
@@ -330,8 +332,8 @@ fn relay(
             }
             remaining.as_millis().max(1) as i32
         };
-        // SAFETY: fds contains three initialized entries for the duration
-        // of poll. The optional negative descriptor is ignored by poll.
+        // SAFETY: fds contains four initialized entries for the duration
+        // of poll. Negative descriptors are ignored by poll.
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
@@ -386,6 +388,7 @@ fn relay(
                     line.pop();
                     let text = std::str::from_utf8(&line).map_err(io::Error::other)?;
                     if !text.is_empty()
+                        && !router.delivery_response(text)
                         && !(text.contains(SKILL_ID)
                             && serde_json::from_str::<Value>(text)
                                 .is_ok_and(|v| v["id"] == SKILL_ID && v["method"].is_null()))
@@ -410,6 +413,12 @@ fn relay(
             send(input, &response.to_string())?;
             ws.send(Message::text(resolved.to_string()))
                 .map_err(io::Error::other)?;
+        }
+        if fds[3].revents != 0
+            && router.followup_fd() == followup
+            && let Some(request) = router.followup()
+        {
+            send(input, &request.to_string())?;
         }
     }
 }

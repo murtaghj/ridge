@@ -11,6 +11,7 @@ use crate::pane::PaneId;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentRow {
+    pub source: super::inbox::Source,
     pub pane: PaneId,
     pub window: WindowId,
     /// The tab's title (`claude — api`).
@@ -61,6 +62,7 @@ impl AgentRow {
             waiting_since: status.waiting_since(),
             request: status.request_id(),
             lines: None,
+            source: status.source(),
             mark: status.mark(),
             ask: status.ask().map(str::to_string),
             answerable: status.answerable(),
@@ -207,6 +209,7 @@ mod tests {
             provider: None,
             request: None,
             lines: None,
+            source: Default::default(),
             waiting_since: (status == Status::Waiting).then(|| Instant::now() - Duration::from_secs(mins * 60)),
             ask: None,
             answerable: false,

@@ -102,7 +102,7 @@ fn a_permission_request_waits_for_its_answer() {
     drop(held);
     // And the server still serves plain reports.
     send(server.path(), "42", STOP).unwrap();
-    assert_eq!(next_hook(&rx), Some((PaneId(42), HookSignal::Finished)));
+    assert_eq!(next_hook(&rx), Some((PaneId(42), HookSignal::Summary(ridge::agent::inbox::Summary::capture("done")))));
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn a_report_reaches_its_pane() {
     let (proxy, rx) = EventProxy::channel();
     let (_dir, server) = listen(proxy);
     send(server.path(), "42", STOP).unwrap();
-    assert_eq!(next_hook(&rx), Some((PaneId(42), HookSignal::Finished)));
+    assert_eq!(next_hook(&rx), Some((PaneId(42), HookSignal::Summary(ridge::agent::inbox::Summary::capture("done")))));
     // Junk is dropped and the server keeps going.
     send(server.path(), "x", "junk").unwrap();
     send(server.path(), "7", r#"{"hook_event_name":"Notification","message":"Allow?"}"#).unwrap();
@@ -201,7 +201,7 @@ fn ridge_hook_reports_from_stdin_and_env() {
         .unwrap();
     child.stdin.take().unwrap().write_all(STOP.as_bytes()).unwrap();
     assert!(child.wait().unwrap().success());
-    assert_eq!(next_hook(&rx), Some((PaneId(9), HookSignal::Finished)));
+    assert_eq!(next_hook(&rx), Some((PaneId(9), HookSignal::Summary(ridge::agent::inbox::Summary::capture("done")))));
 }
 
 #[test]

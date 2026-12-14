@@ -7,6 +7,7 @@ pub mod drag;
 pub mod draw;
 pub mod fit;
 pub mod history_list;
+pub mod inbox;
 pub mod needs_you;
 pub mod popup;
 pub mod slide;

@@ -106,9 +106,9 @@ to **All** without losing your query.
 Ridge knows an agent by the program's name (`claude`, `codex`, `opencode`,
 `gemini`, `aider`, `amp`, `cursor-agent`, `goose`, `crush`). Its tab shows
 the agent's icon with a blue ring spinning around it while it works.
-When a turn finishes, the tab glows green for three seconds. A green dot
-stays beside the icon. Amber means the agent needs input and red means
-it failed. Those tabs keep their glow and dot until the status changes.
+When a turn ends, a brief blue-grey glow and a dot beside the icon
+show that the agent has paused. Background work may still be running.
+Amber means the agent needs input and red means it failed. Those tabs keep their glow and dot until the status changes.
 Idle tabs show the icon alone.
 
 The pill at the right of the tab strip has two controls.
@@ -116,9 +116,9 @@ The pill at the right of the tab strip has two controls.
 - **Keep Awake** shows a blue cup while Ridge keeps your Mac awake during
   agent work and for two minutes afterwards. Click the cup to pin it on.
   The background turns blue. Click again to return to automatic mode.
-- **Needs You** counts requests for input and failures across all windows.
-  Finished turns appear in the panel without adding to the count. Click
-  the inbox or the number to open the panel, even when the count is zero.
+- **Needs You** counts requests for input, open decisions and unacknowledged
+  incidents across all windows. Idle turns appear without adding
+  to the count. Click the inbox or number to open the panel, even at zero.
 
 On macOS, **Shell → New Claude Code Tab** and **Shell → New Codex Tab**
 start an agent in the active folder. Each CLI must be on the shell's PATH.
@@ -142,12 +142,57 @@ cards across all windows. The count compares each card with the last
 time it was visible in Needs You. Scrolling past a card's edge leaves
 it unseen. The comparison stays fixed while you read. Each visit starts
 on **All** so outstanding requests are still easy to find. Restarting
-Ridge clears this history.
+Ridge clears the comparison.
 
 New requests, selection changes and the Review screen have a half-second
 pause from the first visible frame before you can answer. You can still
 navigate and type during the pause. Commands too large to review in full
 open in their own tab for approval.
+
+### Decisions and incidents
+
+Needs You shows a preview of each reported final message. A Claude Code
+Stop hook can also report counts of background tasks and scheduled jobs.
+The time beside the count tells you when Claude checked. If Claude omits
+the counts, Ridge leaves them out. A task may have stopped since then.
+
+Use **Pin decision** on a message to keep it open. For automatic capture,
+ask the agent to finish with a line like the following, or a Markdown
+list under **Open decisions**.
+
+```text
+DECISION: Keep legacy sign-in for one more release?
+```
+
+An open decision stays in **Decisions** even if the agent starts another
+turn or the tab closes. **Record answer** saves your answer locally.
+**Draft reply** lets you write a message, then **Copy & open** puts it on
+the clipboard and opens the matching tab. Review and paste it there.
+Ridge never types a free-form reply into your shell.
+
+Direct Codex replies are experimental. Start Ridge with
+`RIDGE_CODEX_REPLIES=1` and use the integrated Codex launcher. After an
+idle turn with a final message, click **Reply** or press **R** on the
+selected card. **Send & record** starts a new turn in the same conversation
+and records the decision after Codex accepts the message. A session change,
+new turn or pending approval invalidates the reply. If delivery is uncertain,
+check the tab before retrying. Ridge never retries automatically.
+
+**Incidents** groups identical reported failures in the same session,
+including Claude StopFailure events, failed Codex turns and
+`ridge status failed "reason"` from scripts in their own tabs.
+**Acknowledge** removes the item from the badge. **Resolve** saves your
+note to **History**. Both actions change only the log. A monitor must
+report a failure for Ridge to know about it.
+
+Message previews stay in memory. The local log contains decision text,
+failure reasons, tab titles, conversation identifiers, timestamps and any
+answers or notes you record. It retains open items and up to 300 closed
+items in a private, unencrypted JSON file. On macOS the file is
+`~/Library/Application Support/Ridge/inbox.json`. Linux uses
+`~/.local/share/ridge/inbox.json`. Keep secrets out of decision and
+failure text. Close all Ridge instances before removing the file to
+clear the log.
 
 ### Codex
 
@@ -276,7 +321,7 @@ Ridge what it is doing. `ridge` is on the PATH inside every tab.
 |---|---|
 | `ridge notify "Deploy finished"` | A notification; the tab is marked as needing you, with that text in the needs-you list |
 | `ridge status working` | The tab shows the spinner |
-| `ridge status done` | The tab goes green |
+| `ridge status done` | The tab marks the turn as ended |
 | `ridge status failed "tests broke"` | The tab goes red, with the reason |
 | `ridge status clear` | A plain tab again |
 | `ridge ask "Ship it?" "Yes" "Not yet"` | The question, with buttons, in the needs-you list; prints the answer |

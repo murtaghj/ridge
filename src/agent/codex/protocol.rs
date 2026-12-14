@@ -1,4 +1,5 @@
-//! Only these fields leave the relay. Ordinary prompts, model output, tool
+//! Only these fields leave the relay, including a bounded final message.
+//! Raw prompts, tool
 //! results, authentication messages and transcript paths stay with Codex.
 use crate::agent::{
     grants::Grants,
@@ -51,6 +52,14 @@ pub enum Event {
     Working,
     Idle,
     Finished,
+    Summary {
+        info: crate::agent::inbox::Summary,
+        direct: bool,
+    },
+    Delivery {
+        ticket: u64,
+        accepted: bool,
+    },
     Failed(String),
     Waiting(String),
     Patch(String),
@@ -152,6 +161,15 @@ impl Report {
             Event::Working => HookSignal::Working,
             Event::Failed(reason) => HookSignal::Failed(reason),
             Event::Finished => HookSignal::Finished,
+            Event::Delivery { .. } => return false,
+            Event::Summary { mut info, direct } => {
+                info.bound();
+                let started = status.on_hook(now, HookSignal::Summary(info));
+                if direct {
+                    status.offer_followup(reply);
+                }
+                return started;
+            }
             Event::Waiting(message) => HookSignal::Waiting(message),
             Event::Patch(detail) => {
                 let Some(reply) = reply else {

@@ -12,6 +12,7 @@ pub mod command;
 pub mod detect;
 pub mod grants;
 pub mod hooks;
+pub mod inbox;
 pub mod persistence;
 pub mod sessions;
 pub mod osc;

@@ -21,6 +21,7 @@ pub enum HookSignal {
     IdleReminder(String),
     /// The turn is over.
     Finished,
+    Summary(super::inbox::Summary),
     /// The turn was stopped by an error: what went wrong, in a few words.
     Failed(String),
     /// The session ended.
@@ -28,7 +29,7 @@ pub enum HookSignal {
 }
 
 /// The ask shown for a finished turn.
-pub const FINISHED: &str = "Finished";
+pub const FINISHED: &str = "Turn ended";
 
 /// What the hook's JSON (as Claude Code writes it to the hook's stdin)
 /// means. `None` for events Ridge doesn't use and for anything unreadable.
@@ -60,7 +61,7 @@ pub fn signal_from_hook(json: &str) -> Option<HookSignal> {
             let tool = report.get("tool_name").and_then(|t| t.as_str()).filter(|t| reviewable(t)).unwrap_or("a tool");
             Some(HookSignal::Permission(format!("Needs your permission to use {tool}")))
         },
-        "Stop" => Some(HookSignal::Finished),
+        "Stop" => Some(super::inbox::Summary::from_stop(&report).map_or(HookSignal::Finished, HookSignal::Summary)),
         "StopFailure" => {
             // In its own words, when it has any (`ridge status failed why`).
             let own = report.get("message").and_then(|m| m.as_str()).map(|m| cleaned(m.trim(), QUESTION_MAX)).filter(|m| !m.is_empty());
@@ -446,6 +447,12 @@ pub fn compact(json: &str) -> Option<String> {
             small.insert(key.to_string(), value.clone());
         }
     }
+    if report["hook_event_name"] == "Stop" {
+        if let Some(info) = super::inbox::Summary::from_stop(&report) {
+            small.insert("ridge_summary".into(), serde_json::to_value(info).ok()?);
+        }
+        return Some(serde_json::Value::Object(small).to_string());
+    }
     if report["hook_event_name"] == "PermissionRequest" && question(&report).is_none() {
         if permission_detail(&report).is_some() {
             let mut input = report["tool_input"].as_object()?.clone();
@@ -828,8 +835,9 @@ mod tests {
     fn compact_keeps_the_meaning_and_drops_the_bulk() {
         let big = hook("Stop", &format!(r#","last_assistant_message":"{}""#, "x".repeat(100_000)));
         let small = compact(&big).unwrap();
-        assert!(small.len() < 100);
-        assert_eq!(signal_from_hook(&small), Some(HookSignal::Finished));
+        assert!(small.len() < 1500);
+        let Some(HookSignal::Summary(info)) = signal_from_hook(&small) else { panic!() };
+        assert_eq!(info.text.chars().count(), 1200);
         let ask = compact(&hook("Notification", r#","message":"Allow?""#)).unwrap();
         assert_eq!(signal_from_hook(&ask), Some(HookSignal::Notice("Allow?".into())));
         assert_eq!(compact("junk"), None);
