@@ -241,6 +241,12 @@ fn unfold_for(teams: &mut crate::agent::teams::Teams, active: Option<PaneId>) {
     }
 }
 
+// Claude can show its own picker only after we let the hook return.
+// Needs You covers even the selected tab while it is open.
+fn claude_picker_visible(focused: bool, active: bool, needs_you_open: bool) -> bool {
+    focused && active && !needs_you_open
+}
+
 /// Whether a drag carries on when a tab of its window closes. Tab
 /// indices shift under it, so only a drag whose tab is already in
 /// another window (or is this window's only tab) can.
@@ -781,18 +787,17 @@ impl TermWindow {
         let anchor = strip.count.right();
         let size: LogicalSize<f32> = self.window.inner_size().to_logical(self.scale as f64);
         self.tab_search = None;
-        self.needs_you = match self.needs_you {
-            Some(_) => None,
-            // Its first row selected only if it can be seen.
-            None => {
-                crate::chrome::card_text::prepare(&mut items, &[], size.width, self.scale, &self.cache);
-                let mut menu = NeedsYouMenu::opened(items, size, anchor);
-                menu.last_look = last_look.clone();
-                let all = std::mem::take(&mut menu.items);
-                menu.items = menu.filtered(all);
-                Some(menu)
-            },
-        };
+        if self.needs_you_open() {
+            self.close_needs_you(None);
+            return;
+        }
+        // Its first row selected only if it can be seen.
+        crate::chrome::card_text::prepare(&mut items, &[], size.width, self.scale, &self.cache);
+        let mut menu = NeedsYouMenu::opened(items, size, anchor);
+        menu.last_look = last_look.clone();
+        let all = std::mem::take(&mut menu.items);
+        menu.items = menu.filtered(all);
+        self.needs_you = Some(menu);
         self.window.request_redraw();
     }
 
@@ -846,8 +851,12 @@ impl TermWindow {
         self.grants.next_change(now)
     }
 
-    fn close_needs_you(&mut self) {
-        self.needs_you = None;
+    fn close_needs_you(&mut self, jumping_to: Option<PaneId>) {
+        if self.needs_you.take().is_none() { return; }
+        // Jumping elsewhere never exposes this tab. Keep its reply open.
+        if jumping_to.is_none() || jumping_to == self.active_id() {
+            self.release_question();
+        }
         self.window.request_redraw();
     }
 
@@ -1355,10 +1364,10 @@ impl TermWindow {
                     Key::Named(NamedKey::ArrowDown) => menu.step(1, size, anchor),
                     Key::Named(NamedKey::Enter) => {
                         let pane = menu.selected_pane();
-                        self.close_needs_you();
+                        self.close_needs_you(pane);
                         return Some(pane.map_or(WindowOutcome::Nothing, WindowOutcome::JumpTo));
                     },
-                    Key::Named(NamedKey::Escape) => self.close_needs_you(),
+                    Key::Named(NamedKey::Escape) => self.close_needs_you(None),
                     Key::Character(ref c) if menu.presented() && !event.repeat && !self.mods.intersects(ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT) => {
                         match menu.key_answer(c, size, anchor) {
                             Some(ListHit::Answer(pane, answer)) => {
@@ -1410,7 +1419,10 @@ impl TermWindow {
                 }
                 if hit.is_some() || !layout.panel.contains(x, y) {
                     // A row, or anywhere outside: either way the list goes.
-                    self.close_needs_you();
+                    self.close_needs_you(match hit {
+                        Some(ListHit::Jump(pane)) => Some(pane),
+                        _ => None,
+                    });
                 }
                 Some(match hit {
                     Some(ListHit::Jump(pane)) => WindowOutcome::JumpTo(pane),
@@ -1723,7 +1735,7 @@ impl TermWindow {
                 }
             },
             PaneEvent::HookAsk { message, detail, always, choices, session, keep, reply } => {
-                let in_view = self.focused && self.tabs.active() == i;
+                let in_view = claude_picker_visible(self.focused, self.tabs.active() == i, self.needs_you_open());
                 log::info!("ask: pane {i} questions {} in_view {in_view} focused {} active {}", choices.len(), self.focused, self.tabs.active());
                 let now = Instant::now();
                 let Some(pane) = self.tabs.get_mut(i) else { return WindowOutcome::Nothing };
@@ -1989,9 +2001,7 @@ impl TermWindow {
             self.window.request_redraw();
             return WindowOutcome::Nothing;
         }
-        if self.needs_you.is_some() {
-            self.close_needs_you();
-        }
+        self.close_needs_you(None);
         self.run(action, app)
     }
 
@@ -2362,7 +2372,7 @@ impl TermWindow {
     /// The tab in view takes its question back from the needs-you list:
     /// the agent's own picker shows, where anything can be typed.
     fn release_question(&mut self) {
-        if self.focused && !self.tabs.is_empty() {
+        if self.focused && !self.needs_you_open() && !self.tabs.is_empty() {
             let i = self.tabs.active();
             if let Some(pane) = self.tabs.get_mut(i) {
                 if !pane.status().choices().is_empty() {
@@ -3342,6 +3352,14 @@ mod tests {
     use crate::pane::{GridSize, Pane};
     use crate::tabs::Tabs;
     use alacritty_terminal::grid::Dimensions;
+
+    #[test]
+    fn claudes_picker_only_takes_the_question_when_the_terminal_is_visible() {
+        assert!(!claude_picker_visible(true, true, true));
+        assert!(!claude_picker_visible(false, true, false));
+        assert!(!claude_picker_visible(true, false, false));
+        assert!(claude_picker_visible(true, true, false));
+    }
 
     #[test]
     fn list_paste_goes_only_to_the_answer_draft() {

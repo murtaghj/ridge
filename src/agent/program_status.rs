@@ -83,6 +83,9 @@ impl Report {
             "clear" => State::Clear,
             "blocked" => State::Blocked(match kind {
                 "permission" => "Waiting for approval in the tab",
+                "question" if app == Some("claude-code") => {
+                    "Answer in Claude’s tab. For choices in Needs You, check ridge claude status."
+                }
                 "question" => "Waiting for an answer in the tab",
                 "auth" => "Waiting for sign-in",
                 _ => "Needs your attention",
@@ -163,6 +166,15 @@ mod tests {
 
     fn report(body: &str) -> Report {
         Report::parse(body).unwrap()
+    }
+
+    #[test]
+    fn a_claude_question_with_only_status_explains_how_to_check_the_addon() {
+        let mut pane = PaneStatus::default();
+        pane.set_agent(Some("claude".into()));
+        assert!(pane.on_program(Instant::now(), report("app=claude-code:state=blocked:kind=question")));
+        assert!(pane.ask().unwrap().contains("ridge claude status"));
+        assert!(!pane.answerable() && pane.request_id().is_none());
     }
 
     #[test]

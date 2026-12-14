@@ -9,8 +9,10 @@ use crate::pane::PaneId;
 pub enum HookSignal {
     /// A prompt was submitted, or a tool is starting or has finished.
     Working,
-    /// Claude needs the user: its own message.
+    /// A new question or plan to review.
     Waiting(String),
+    /// A notification can describe a question we already hold.
+    Notice(String),
     /// Claude asks permission for a tool: a yes or no the user can give
     /// from anywhere.
     Permission(String),
@@ -51,7 +53,7 @@ pub fn signal_from_hook(json: &str) -> Option<HookSignal> {
             } else if permission {
                 HookSignal::Permission(message)
             } else {
-                HookSignal::Waiting(message)
+                HookSignal::Notice(message)
             })
         },
         "PermissionRequest" => {
@@ -615,7 +617,7 @@ mod tests {
         let json = hook("Notification", r#","message":"Claude needs your permission to use Bash""#);
         assert_eq!(signal_from_hook(&json), Some(HookSignal::Permission("Claude needs your permission to use Bash".into())));
         // No message: still a wait.
-        assert_eq!(signal_from_hook(&hook("Notification", "")), Some(HookSignal::Waiting("Needs you".into())));
+        assert_eq!(signal_from_hook(&hook("Notification", "")), Some(HookSignal::Notice("Needs you".into())));
     }
 
     #[test]
@@ -634,7 +636,7 @@ mod tests {
         assert_eq!(signal_from_hook(&untyped), Some(HookSignal::Permission("Claude needs your permission to use Edit".into())));
         // Any other ask stays a plain wait.
         let other = hook("Notification", r#","message":"Claude has a question for you""#);
-        assert_eq!(signal_from_hook(&other), Some(HookSignal::Waiting("Claude has a question for you".into())));
+        assert_eq!(signal_from_hook(&other), Some(HookSignal::Notice("Claude has a question for you".into())));
     }
 
     const ASK_RULE: &str = r#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test -- auth"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"},{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test *"}],"behavior":"allow","destination":"localSettings"}]}"#;
@@ -829,7 +831,7 @@ mod tests {
         assert!(small.len() < 100);
         assert_eq!(signal_from_hook(&small), Some(HookSignal::Finished));
         let ask = compact(&hook("Notification", r#","message":"Allow?""#)).unwrap();
-        assert_eq!(signal_from_hook(&ask), Some(HookSignal::Waiting("Allow?".into())));
+        assert_eq!(signal_from_hook(&ask), Some(HookSignal::Notice("Allow?".into())));
         assert_eq!(compact("junk"), None);
     }
 

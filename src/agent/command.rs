@@ -276,14 +276,14 @@ mod tests {
 
     #[test]
     fn notify_and_status_become_the_signals_agents_send() {
-        assert_eq!(told(&["notify", "Deploy", "finished"]), Some(HookSignal::Waiting("Deploy finished".to_string())));
+        assert_eq!(told(&["notify", "Deploy", "finished"]), Some(HookSignal::Notice("Deploy finished".to_string())));
         assert_eq!(told(&["status", "working"]), Some(HookSignal::Working));
         assert_eq!(told(&["status", "done"]), Some(HookSignal::Finished));
         assert_eq!(told(&["status", "failed"]), Some(HookSignal::Failed("Stopped with an error".to_string())));
         assert_eq!(told(&["status", "failed", "tests", "broke"]), Some(HookSignal::Failed("tests broke".to_string())));
         assert_eq!(told(&["status", "clear"]), Some(HookSignal::Ended));
         // Nothing that could act as a control code reaches the list.
-        assert_eq!(told(&["notify", "a\x1b[31mb\nc"]), Some(HookSignal::Waiting("a[31mb c".to_string())));
+        assert_eq!(told(&["notify", "a\x1b[31mb\nc"]), Some(HookSignal::Notice("a[31mb c".to_string())));
     }
 
     #[test]

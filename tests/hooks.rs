@@ -174,7 +174,7 @@ fn a_report_reaches_its_pane() {
     // Junk is dropped and the server keeps going.
     send(server.path(), "x", "junk").unwrap();
     send(server.path(), "7", r#"{"hook_event_name":"Notification","message":"Allow?"}"#).unwrap();
-    assert_eq!(next_hook(&rx), Some((PaneId(7), HookSignal::Waiting("Allow?".into()))));
+    assert_eq!(next_hook(&rx), Some((PaneId(7), HookSignal::Notice("Allow?".into()))));
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn ridge_notify_and_status_reach_the_tab_they_ran_in() {
     let (proxy, rx) = EventProxy::channel();
     let (_dir, server) = listen(proxy);
     assert!(ridge(&server, 4, &["notify", "Deploy finished"]).wait().unwrap().success());
-    assert_eq!(next_hook(&rx), Some((PaneId(4), HookSignal::Waiting("Deploy finished".into()))));
+    assert_eq!(next_hook(&rx), Some((PaneId(4), HookSignal::Notice("Deploy finished".into()))));
     assert!(ridge(&server, 4, &["status", "failed", "tests broke"]).wait().unwrap().success());
     assert_eq!(next_hook(&rx), Some((PaneId(4), HookSignal::Failed("tests broke".into()))));
     // A mistake says how, and fails.

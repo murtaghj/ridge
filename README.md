@@ -244,9 +244,14 @@ Other kinds of ask, and other agents, still need a visit.
 
 ### Questions from Claude
 
-When Claude asks a multiple-choice question in a tab you aren't looking
-at, the needs-you list shows the question with its options as buttons.
-Click a button or press its number with the row selected.
+With the Claude add-on installed, Needs You shows choice buttons for
+questions that arrive in a background tab or while the list is open.
+Click a button or press its number with the row selected. If Claude's
+own picker is already visible in the terminal, answer there. Opening
+Needs You afterwards cannot take the question back from Claude.
+
+If you see only a status message, run `ridge claude status` in Ridge
+on that Mac to check the add-on. Status signals alone carry no choices.
 
 - Long choices marked **Review** open in full first. Scroll, use the
   arrows or press Page Up and Page Down. **Choose** or Enter confirms.

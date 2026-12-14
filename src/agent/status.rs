@@ -418,7 +418,10 @@ impl PaneStatus {
                 self.wait = None;
                 false
             },
-            HookSignal::Waiting(message) => {
+            // The hook still owns the answer. A notification about that
+            // question must not disconnect it or reset a partial selection.
+            HookSignal::Notice(_) | HookSignal::IdleReminder(_) if self.asking().is_some() => false,
+            HookSignal::Notice(message) | HookSignal::Waiting(message) => {
                 let started = self.on_notify(now, message);
                 self.withdraw_offer();
                 started
@@ -1150,6 +1153,24 @@ mod tests {
         s.on_question(t + ms(40), asked());
         s.on_hook(t + ms(50), HookSignal::Working);
         assert!(s.choices().is_empty());
+    }
+
+    #[test]
+    fn claude_question_buttons_survive_notifications_until_a_real_answer_or_replacement() {
+        for kind in ["elicitation_dialog", "idle_prompt", "permission_prompt", ""] {
+            let (mut s, t) = (agent(), t0());
+            s.on_question(t, asked()[..1].to_vec());
+            let request = s.request_id().unwrap();
+            let mut msg = serde_json::json!({"session_id":"abc","hook_event_name":"Notification","message":"Waiting"});
+            if !kind.is_empty() { msg["notification_type"] = kind.into(); }
+            let hook = crate::agent::hooks::compact(&msg.to_string()).unwrap();
+            s.on_hook(t + ms(50), crate::agent::hooks::signal_from_hook(&hook).unwrap());
+            assert_eq!(s.request_id(), Some(request), "{kind}");
+            assert_eq!(s.choices(), ["Red", "Blue"]);
+            s.on_hook(t + ms(60), HookSignal::Waiting("Review plan".into()));
+            assert!(s.request_id().is_none());
+            assert_eq!(s.ask(), Some("Review plan"));
+        }
     }
 
     #[test]
