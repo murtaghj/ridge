@@ -837,6 +837,17 @@ impl TermWindow {
             .collect()
     }
 
+    pub fn pane_project(&self, id: PaneId) -> Option<crate::agent::memory::Project> {
+        let pane = self.tabs.iter().find(|p| p.id() == id)?;
+        let cwd = pane.foreground()?.cwd?;
+        let project = crate::agent::memory::Project::at(&cwd)?;
+        if let Some(session) = pane.status().session_cwd()
+            && crate::agent::memory::Project::at(Path::new(session))? != project {
+            return None;
+        }
+        Some(project)
+    }
+
     pub fn followup(&mut self, id: PaneId, ticket: u64, text: &str) -> bool {
         self.tabs.iter_mut().find(|p| p.id() == id)
             .and_then(|p| p.status_mut().take_followup(ticket))
@@ -884,19 +895,27 @@ impl TermWindow {
         self.window.request_redraw();
     }
 
-    pub fn filter_needs_you(&mut self, changes: bool, items: Vec<ListItem>) {
+    pub fn filter_needs_you(&mut self, changes: bool, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox) {
         let Some(menu) = self.needs_you.as_mut() else { return };
-        if menu.changes_only == changes || menu.typing().is_some() { return; }
+        if menu.view == crate::chrome::inbox::View::Memory || menu.changes_only == changes || menu.typing().is_some() { return; }
         menu.show_changes(changes);
-        self.update_needs_you(items);
+        self.update_needs_you(items, inbox);
         self.window.request_redraw();
     }
 
     /// Keep an open list current.
-    pub fn update_needs_you(&mut self, items: Vec<ListItem>) {
+    pub fn update_needs_you(&mut self, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox) {
         let Some(menu) = self.needs_you.as_mut() else { return };
         let count = menu.change_count;
-        let mut items = menu.filtered(items);
+        let mut items = if menu.view == crate::chrome::inbox::View::Memory {
+            if menu.manage_saved {
+                crate::chrome::inbox::manage_saved(inbox)
+            } else {
+                crate::chrome::inbox::memory_items(inbox, menu.project.as_ref())
+            }
+        } else {
+            menu.filtered(items)
+        };
         let size: LogicalSize<f32> = self.window.inner_size().to_logical(self.scale as f64);
         crate::chrome::card_text::prepare(&mut items, &menu.items, size.width, self.scale, &self.cache);
         if menu.items == items && count == menu.change_count { return; }
@@ -1382,7 +1401,11 @@ impl TermWindow {
                             Key::Named(NamedKey::Enter) => submit = !event.repeat && self.mods.is_empty(),
                             Key::Named(NamedKey::Backspace) => {
                                 edit.over_limit = false;
-                                edit.draft.pop();
+                                if edit.sharing() && (self.mods.super_key() || self.mods.control_key()) {
+                                    edit.draft.clear();
+                                } else {
+                                    edit.draft.pop();
+                                }
                             }
                             Key::Named(NamedKey::ArrowUp) => edit.offset = edit.offset.saturating_sub(1),
                             Key::Named(NamedKey::ArrowDown) => edit.offset += 1,
@@ -1415,6 +1438,14 @@ impl TermWindow {
             let edit = menu.editor.as_mut()?;
             if edit.action == Act::Inspect {
                 cancel = true;
+            } else if edit.confirming() || edit.sharing() {
+                if let Some((revision, op)) = &edit.card.memory
+                    && edit.limit_warning().is_none() && (edit.confirming() || !edit.draft.trim().is_empty()) {
+                    match app.inbox.edit_memory(*revision, op, &edit.draft) {
+                        Ok(()) => cancel = true,
+                        Err(e) => edit.warning = Some(e),
+                    }
+                }
             } else if !edit.over_limit && !edit.draft.trim().is_empty() {
                 if edit.action == Act::Draft || (edit.action == Act::Reply && edit.warning.is_some()) {
                     if app.clipboard().is_none_or(|c| c.set_text(edit.draft.clone()).is_err()) {
@@ -1619,7 +1650,13 @@ impl TermWindow {
                     match &menu.items[layout.first + k] {
                         ListItem::Nav(nav) => {
                             if let Some((view, _, _)) = nav.tabs(*rect).into_iter().find(|(_, _, r)| r.contains(x, y)) {
+                                let project = if view == crate::chrome::inbox::View::Memory {
+                                    app.inbox.refresh();
+                                    self.active_pane().and_then(|id| self.pane_project(id))
+                                } else { None };
                                 let menu = self.needs_you.as_mut()?;
+                                menu.project = project;
+                                menu.manage_saved = false;
                                 menu.view = view;
                                 menu.show_changes(false);
                                 menu.offset = 0.0;
@@ -1643,7 +1680,22 @@ impl TermWindow {
                                         return Some(WindowOutcome::JumpTo(pane));
                                     }
                                 }
-                                Act::Pin => app.inbox.pin(&card.session, &card.title, &card.message),
+                                Act::Manage => {
+                                    let menu = self.needs_you.as_mut()?;
+                                    menu.manage_saved = !menu.manage_saved;
+                                    menu.offset = 0.0;
+                                    menu.invalidate_frame();
+                                }
+                                Act::Disable => {
+                                    if let Some((rev, edit)) = &card.memory {
+                                        // If saving failed, reveal the error on the settings cards.
+                                        if app.inbox.edit_memory(*rev, edit, "").is_err() {
+                                            self.needs_you.as_mut()?.offset = 0.0;
+                                        }
+                                    }
+                                    self.needs_you.as_mut()?.invalidate_frame();
+                                }
+                                Act::Pin => app.inbox.pin_from(&card.session, &card.title, &card.message, card.pane.zip(card.update)),
                                 Act::Acknowledge | Act::Reopen => {
                                     if let Some(r) = card.record {
                                         app.inbox.edit(
@@ -1913,6 +1965,18 @@ impl TermWindow {
             self.poll_title(id, &app.home);
         }
         match event {
+            #[cfg(unix)]
+            PaneEvent::Decisions(peer, term, reply) => {
+                let project = || {
+                    let p = peer.project(self.tabs.get(i)?.foreground()?.pid)?;
+                    (self.pane_project(id)? == p).then_some(p)
+                };
+                let rows = project().and_then(|p| {
+                    let answer = app.inbox.memory_request(&p, term.as_deref());
+                    (project()? == p).then_some(answer)
+                });
+                reply.send(rows.as_deref().unwrap_or("[]"));
+            }
             PaneEvent::Wakeup => {
                 if active {
                     self.window.request_redraw();

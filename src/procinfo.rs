@@ -33,7 +33,7 @@ fn process_name(pid: i32) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_cwd(pid: i32) -> Option<PathBuf> {
+pub(crate) fn process_cwd(pid: i32) -> Option<PathBuf> {
     use std::ffi::CStr;
     use std::mem::{MaybeUninit, size_of};
     // Adapted from Alacritty's daemon.rs (Apache-2.0), see NOTICE.
@@ -103,7 +103,7 @@ fn process_name(pid: i32) -> Option<String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn process_cwd(pid: i32) -> Option<PathBuf> {
+pub(crate) fn process_cwd(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 

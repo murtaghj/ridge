@@ -1,6 +1,10 @@
 //! The latest turn is transient. Only explicit decisions, failures and
 //! the user's own log entries are kept across launches.
-use super::{board::AgentRow, hooks::cleaned};
+use super::{
+    board::AgentRow,
+    hooks::cleaned,
+    memory::{Edit, Memory, Project},
+};
 use crate::pane::PaneId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -170,6 +174,8 @@ pub struct Record {
     // Break ties between resolutions within the same second, even after restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Project>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,16 +189,29 @@ pub enum Change {
 pub(super) struct Log {
     pub next: u64,
     pub entries: Vec<Record>,
+    #[serde(skip)]
+    pub memory: Memory,
 }
 
 impl Log {
-    fn add(&mut self, kind: Kind, session: &str, title: &str, text: &str) {
+    fn add(
+        &mut self,
+        kind: Kind,
+        session: &str,
+        title: &str,
+        text: &str,
+        project: Option<Project>,
+    ) {
         let text = plain(text, 1200);
         if text.is_empty() {
             return;
         }
         if let Some(old) = self.entries.iter_mut().find(|e| {
-            e.session == session && e.kind == kind && e.text == text && e.outcome.is_none()
+            e.session == session
+                && e.project == project
+                && e.kind == kind
+                && e.text == text
+                && e.outcome.is_none()
         }) {
             if kind == Kind::Incident {
                 old.count = old.count.saturating_add(1);
@@ -200,6 +219,10 @@ impl Log {
                 old.at = now();
             }
             return;
+        }
+        // A retained decision may outlive a cleared history file.
+        if let Some(last) = self.memory.kept.iter().map(|k| k.id).max() {
+            self.next = self.next.max(last);
         }
         self.next += 1;
         self.entries.push(Record {
@@ -214,6 +237,7 @@ impl Log {
             acknowledged: None,
             outcome: None,
             resolution: None,
+            project,
         });
     }
 
@@ -245,7 +269,13 @@ impl Log {
             Change::Reopen if e.outcome.is_some() => {
                 // Keep the prior resolution in History.
                 let prior = e.clone();
-                self.add(prior.kind, &prior.session, &prior.title, &prior.text);
+                self.add(
+                    prior.kind,
+                    &prior.session,
+                    &prior.title,
+                    &prior.text,
+                    prior.project,
+                );
                 return true;
             }
             _ => return false,
@@ -273,7 +303,8 @@ impl Log {
 
     pub(super) fn validate(&self) -> io::Result<()> {
         let mut ids = std::collections::HashSet::new();
-        if self.next >= i64::MAX as u64
+        if !self.memory.valid()
+            || self.next >= i64::MAX as u64
             || self.entries.iter().any(|r| {
                 r.version == 0
                     || r.version >= i64::MAX as u64
@@ -304,14 +335,17 @@ pub struct Inbox {
     log: Log,
     store: Store,
     seen: HashMap<PaneId, u64>,
+    origins: HashMap<PaneId, (u64, Project)>,
     pending: VecDeque<Observation>,
     retry: super::persistence::SaveTimer,
     pub unsaved: bool,
     pub overflow: bool,
+    pub memory_error: Option<&'static str>,
     pub deliveries: HashMap<u64, Delivery>,
 }
 
 struct Observation {
+    project: Option<Project>,
     session: String,
     title: String,
     update: Arc<Update>,
@@ -365,6 +399,110 @@ impl Inbox {
         &self.log.entries
     }
 
+    pub fn memory(&self) -> Option<&Memory> {
+        if matches!(self.store, Store::Memory | Store::Unavailable) {
+            return None;
+        }
+        Some(&self.log.memory)
+    }
+
+    // A separate Ridge may have changed a plain profile. Read its current
+    // policy under the writer lock, never fall back to cached grants.
+    pub fn lookup(&self, project: &Project, query: &str) -> String {
+        self.memory_request(project, Some(query))
+    }
+
+    pub fn memory_request(&self, project: &Project, query: Option<&str>) -> String {
+        let answer = |memory: &Memory| match query {
+            Some(q) => memory.query(project, q),
+            None if memory.enabled(project) && project.current() => "true".to_string(),
+            _ => "[]".into(),
+        };
+        match &self.store {
+            #[cfg(unix)]
+            Store::Legacy(dir) => {
+                let Ok(_guard) = lock(dir) else {
+                    return "[]".into();
+                };
+                read_memory(dir).map_or_else(|_| "[]".into(), |m| answer(&m))
+            }
+            #[cfg(unix)]
+            Store::Encrypted(_) => answer(&self.log.memory),
+            _ => "[]".into(),
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        #[cfg(unix)]
+        if let Store::Legacy(dir) = &self.store {
+            match lock(dir).and_then(|_guard| read(dir)) {
+                Ok(log) => {
+                    self.log = log;
+                    self.memory_error = None;
+                }
+                Err(_) => {
+                    self.memory_error = Some("Could not refresh memory. Reopen Needs You to retry.")
+                }
+            }
+        }
+    }
+
+    pub fn edit_memory(
+        &mut self,
+        revision: u64,
+        edit: &Edit,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        if self.memory().is_none() {
+            return Err("Project memory unavailable.");
+        }
+        const FAILED: &str = "Could not save. The previous setting is still in effect.";
+        let mut save = || {
+            #[cfg(unix)]
+            let _guard;
+            #[cfg(unix)]
+            if let Store::Legacy(dir) = &self.store {
+                _guard = lock(dir).map_err(|_| FAILED)?;
+                self.log = read(dir).map_err(|_| FAILED)?;
+            }
+            // A stale view can revoke access, never grant it or overwrite an edit.
+            if self.log.memory.revision != revision
+                && !matches!(edit, Edit::Global(false) | Edit::Project(_, false))
+            {
+                return Err("Memory changed. Check the latest entry.");
+            }
+            let mut next = self.log.memory.clone();
+            next.apply(edit, text, &self.log.entries)?;
+            let bytes = serde_json::to_vec(&next).map_err(|_| FAILED)?;
+            // Leave space for turning projects off even after a large save.
+            let limit = match edit {
+                Edit::Keep(..) | Edit::Replace(..) => MAX_LOG - 64 * 1024,
+                _ => MAX_LOG,
+            };
+            if bytes.len() > limit
+                && bytes.len()
+                    > serde_json::to_vec(&self.log.memory)
+                        .map_err(|_| FAILED)?
+                        .len()
+            {
+                return Err("Memory full. Retire decisions first.");
+            }
+            match &self.store {
+                #[cfg(unix)]
+                Store::Legacy(dir) => write_json(dir, "project-memory.json", &bytes),
+                #[cfg(unix)]
+                Store::Encrypted(db) => db.save_memory(&next),
+                _ => return Err(FAILED),
+            }
+            .map_err(|_| FAILED)?;
+            self.log.memory = next;
+            Ok(())
+        };
+        let result = save();
+        self.memory_error = result.as_ref().err().copied();
+        result
+    }
+
     // A user edit succeeds only after commit. An automatic observation
     // can be retried independently without repeating any provider action.
     fn commit(&mut self, apply: impl FnOnce(&mut Log) -> bool) -> io::Result<bool> {
@@ -375,7 +513,9 @@ impl Inbox {
             #[cfg(unix)]
             Store::Legacy(dir) => {
                 _lock = lock(dir)?;
-                read(dir)?
+                let mut log = read_history(dir)?;
+                log.memory = self.log.memory.clone();
+                log
             }
             _ => self.log.clone(),
         };
@@ -389,13 +529,7 @@ impl Inbox {
             }
             match &self.store {
                 #[cfg(unix)]
-                Store::Legacy(dir) => {
-                    use std::io::Write;
-                    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-                    tmp.write_all(&bytes)?;
-                    tmp.as_file().sync_all()?;
-                    tmp.persist(dir.join("inbox.json"))?;
-                }
+                Store::Legacy(dir) => write_json(dir, "inbox.json", &bytes)?,
                 #[cfg(unix)]
                 Store::Encrypted(db) => db.save_log(&self.log, &next)?,
                 _ => {}
@@ -416,18 +550,42 @@ impl Inbox {
     }
 
     pub fn pin(&mut self, session: &str, title: &str, text: &str) {
+        self.pin_from(session, title, text, None);
+    }
+
+    pub fn pin_from(
+        &mut self,
+        session: &str,
+        title: &str,
+        text: &str,
+        source: Option<(PaneId, u64)>,
+    ) {
+        let project = source.and_then(|(id, turn)| {
+            self.origins
+                .get(&id)
+                .filter(|(t, _)| *t == turn)
+                .map(|(_, p)| p.clone())
+        });
         self.change(|log| {
-            log.add(Kind::Decision, session, title, text);
+            log.add(Kind::Decision, session, title, text, project);
             true
         });
     }
 
     pub fn observe(&mut self, row: &AgentRow) {
+        self.observe_in(row, None)
+    }
+
+    pub fn observe_in(&mut self, row: &AgentRow, project: Option<Project>) {
         let Some(update) = &row.source.update else {
             return;
         };
         if self.seen.insert(row.pane, update.id) == Some(update.id) {
             return;
+        }
+        self.origins.remove(&row.pane);
+        if let Some(p) = &project {
+            self.origins.insert(row.pane, (update.id, p.clone()));
         }
         if !update.failure && update.summary.decisions.is_empty() {
             return;
@@ -437,6 +595,7 @@ impl Inbox {
             return;
         }
         self.pending.push_back(Observation {
+            project,
             session: key(row),
             title: plain(&row.title, 160),
             update: update.clone(),
@@ -456,16 +615,17 @@ impl Inbox {
         let batch = std::mem::take(&mut self.pending);
         if self.change(|log| {
             for Observation {
+                project,
                 session,
                 title,
                 update,
             } in &batch
             {
                 if update.failure {
-                    log.add(Kind::Incident, session, title, &update.summary.text);
+                    log.add(Kind::Incident, session, title, &update.summary.text, None);
                 }
                 for text in &update.summary.decisions {
-                    log.add(Kind::Decision, session, title, text);
+                    log.add(Kind::Decision, session, title, text, project.clone());
                 }
             }
             true
@@ -482,6 +642,8 @@ impl Inbox {
         self.deliveries
             .retain(|_, d| d.since.elapsed() < std::time::Duration::from_secs(120));
         if self.seen.len() > rows.len() + 16 {
+            self.origins
+                .retain(|p, _| rows.iter().any(|r| r.pane == *p));
             self.seen.retain(|p, _| rows.iter().any(|r| r.pane == *p));
         }
         for row in rows {
@@ -532,7 +694,42 @@ pub fn key(row: &AgentRow) -> String {
 pub(super) const MAX_LOG: usize = 4 * 1024 * 1024;
 
 #[cfg(unix)]
+pub(super) fn write_json(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(name))?;
+    Ok(())
+}
+
+#[cfg(unix)]
 pub(super) fn read(dir: &Path) -> io::Result<Log> {
+    let mut log = read_history(dir)?;
+    log.memory = read_memory(dir)?;
+    Ok(log)
+}
+
+// Older Ridge versions rewrite inbox.json without unknown fields. Keep
+// policy and reviewed text independent of their history retention.
+#[cfg(unix)]
+fn read_memory(dir: &Path) -> io::Result<Memory> {
+    let m: Memory = read_json(&dir.join("project-memory.json"))?;
+    if !m.valid() {
+        return Err(io::Error::other("invalid project memory"));
+    }
+    Ok(m)
+}
+
+#[cfg(unix)]
+fn read_history(dir: &Path) -> io::Result<Log> {
+    let log: Log = read_json(&dir.join("inbox.json"))?;
+    log.validate()?;
+    Ok(log)
+}
+
+#[cfg(unix)]
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     use std::{
         io::Read,
         os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -540,18 +737,18 @@ pub(super) fn read(dir: &Path) -> io::Result<Log> {
     let file = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("inbox.json"))
+        .open(path)
     {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Log::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         result => result?,
     };
     let meta = file.metadata()?;
     if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > MAX_LOG as u64 {
         return Err(io::Error::other("unsafe inbox"));
     }
-    let log: Log = serde_json::from_reader(file.take(MAX_LOG as u64))?;
-    log.validate()?;
-    Ok(log)
+    Ok(serde_json::from_reader(io::BufReader::new(
+        file.take(MAX_LOG as u64),
+    ))?)
 }
 
 #[cfg(unix)]

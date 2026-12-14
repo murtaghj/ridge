@@ -278,6 +278,23 @@ fn upsert(conn: &Connection, e: &Record) -> io::Result<()> {
     Ok(())
 }
 
+// Keep project policy and curated notes in the same transaction and
+// encrypted profile as the log. Older profiles acquire the table lazily.
+fn save_memory(conn: &Connection, memory: &super::memory::Memory) -> io::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project_memory(
+            slot INTEGER PRIMARY KEY CHECK(slot=1), data BLOB NOT NULL
+        )",
+    )
+    .map_err(sql)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO project_memory VALUES(1,?1)",
+        [serde_json::to_vec(memory)?],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
 impl Database {
     // Publish only a committed, re-opened and verified database. Aborting at
     // any earlier point leaves the legacy files authoritative and unchanged.
@@ -313,6 +330,7 @@ impl Database {
             } else {
                 Data::default()
             };
+            save_memory(&tx, &data.log.memory)?;
             for record in &data.log.entries {
                 upsert(&tx, record)?;
             }
@@ -398,7 +416,26 @@ impl Database {
             .map_err(sql)?;
         conn.prepare("SELECT pane,content FROM scrollback")
             .map_err(sql)?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_memory')",
+            [],
+            |r|r.get(0),
+        ).map_err(sql)?;
+        let memory = if exists {
+            let bytes: Vec<u8> = conn
+                .query_row("SELECT data FROM project_memory WHERE slot=1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(sql)?;
+            if bytes.len() > super::inbox::MAX_LOG {
+                return Err(error(INVALID));
+            }
+            serde_json::from_slice(&bytes).map_err(|_| error(INVALID))?
+        } else {
+            Default::default()
+        };
         let mut log = Log {
+            memory,
             next,
             entries: vec![],
         };
@@ -442,6 +479,12 @@ impl Database {
             },
             data,
         ))
+    }
+
+    pub(super) fn save_memory(&self, memory: &super::memory::Memory) -> io::Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        save_memory(&tx, memory)?;
+        tx.commit().map_err(sql)
     }
 
     pub(super) fn save_log(&self, old: &Log, new: &Log) -> io::Result<()> {
@@ -580,6 +623,68 @@ mod tests {
                 assert!(!bytes.windows(needle.len()).any(|w| w == needle.as_bytes()));
             }
         }
+    }
+
+    #[test]
+    fn project_policy_and_reviewed_text_import_and_survive_unlock() {
+        use crate::agent::memory::{Edit, Project};
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let repo = home.join("sample");
+        fs::create_dir_all(repo.join(".git/objects")).unwrap();
+        fs::create_dir(repo.join(".git/refs")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        let p = Project::at(&repo).unwrap();
+        let root = storage::support_dir(home).unwrap();
+        let mut log = Log {
+            next: 1,
+            ..Default::default()
+        };
+        log.memory.kept.push(crate::agent::memory::Kept {
+            id: 1,
+            project: p.clone(),
+            text: "initial".into(),
+            via: crate::agent::memory::Origin::Codex,
+            at: 42,
+        });
+        log.memory.off = true;
+        super::inbox::write_json(&root, "inbox.json", &serde_json::to_vec(&log).unwrap()).unwrap();
+        super::inbox::write_json(
+            &root,
+            "project-memory.json",
+            &serde_json::to_vec(&log.memory).unwrap(),
+        )
+        .unwrap();
+        Database::create(home, PASS, true).unwrap();
+        let load = || {
+            let (db, data) = Database::unlock(home, PASS).unwrap();
+            Inbox::encrypted(Rc::new(db), data.log)
+        };
+        let mut inbox = load();
+        assert_eq!(inbox.lookup(&p, ""), "[]");
+        inbox.edit_memory(0, &Edit::Global(true), "").unwrap();
+        assert!(inbox.lookup(&p, "").contains("initial"));
+        inbox
+            .edit_memory(1, &Edit::Replace(1, p.clone()), SECRET)
+            .unwrap();
+        inbox
+            .edit_memory(2, &Edit::Project(p.clone(), false), "")
+            .unwrap();
+        drop(inbox);
+        assert!(Database::unlock(home, "wrong").is_err());
+        let mut inbox = load();
+        assert_eq!(inbox.lookup(&p, ""), "[]");
+        inbox
+            .edit_memory(3, &Edit::Project(p.clone(), true), "")
+            .unwrap();
+        assert!(inbox.lookup(&p, "").contains(SECRET));
+        drop(inbox);
+        no_plaintext(&directory(home).unwrap());
+        assert!(
+            !fs::read_to_string(root.join("project-memory.json"))
+                .unwrap()
+                .contains(SECRET)
+        );
     }
 
     #[test]

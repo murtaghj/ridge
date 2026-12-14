@@ -107,6 +107,34 @@ Look for four complete permission buttons, a legible delivery warning, wrapped
 Japanese and Latin labels, and the middle of a long option in Review.
 The line count, arrow state and bottom buttons should agree after paging.
 
+## Verify project memory with both agents
+
+Run `cargo test --locked --test project_memory`. With the supported Codex
+CLI installed, also run
+`cargo test --locked --test codex actual_codex -- --ignored --nocapture`.
+This uses the installed terminal client, a temporary home and a local
+scripted model.
+
+For a native check, use an isolated profile and disposable text. Repeat
+with an encrypted profile.
+
+1. Start integrated Codex in a Git repository and Claude Code in a linked
+   worktree. Record an answer to a Codex decision. Check that both agents
+   see an empty result before you choose **Keep for project** in History.
+2. Edit the answer before confirming. Ask Claude to run `ridge decisions`
+   and Codex to call `ridge_decisions`. Check each tool result directly.
+   Both should contain the edited answer. A separate clone should see
+   an empty list.
+3. In **Needs You → Memory**, switch off this project. Repeat the lookups
+   in the same sessions. Both must return `[]`. Re-enable the project,
+   check the answer is back and repeat with the global switch.
+4. Restart with both switches off. Enable memory globally and check the
+   project stays off. Enable it too. Replace the decision and verify only
+   the replacement appears. Check `ridge --private` returns no entries.
+5. Turn memory off. Use **Manage saved** to retire the decision. Re-enable
+   memory and verify the result is empty and the original History answer
+   remains.
+
 ## Native checks before wider distribution
 
 Use a disposable macOS account or an isolated test window with inert

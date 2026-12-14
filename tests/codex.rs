@@ -150,7 +150,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
     let mut grants = Grants::default();
     let mut status = PaneStatus::default();
     let mut seen = Vec::new();
-    for mode in ["question", "command", "file", "native", "resume", "reply"] {
+    for mode in ["question", "command", "file", "native", "resume", "reply", "memory", "memory_resume", "memory_off"] {
         let mut cmd = Command::new("python3");
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -163,6 +163,8 @@ fn actual_codex_terminal_and_needs_you_menu() {
             .arg(mode);
         if mode == "resume" {
             cmd.arg(&seen[0]);
+        } else if matches!(mode, "memory_resume" | "memory_off") {
+            cmd.arg(seen.last().unwrap());
         }
         let mut python = cmd.spawn().unwrap();
         let mut answered = false;
@@ -180,6 +182,20 @@ fn actual_codex_terminal_and_needs_you_menu() {
                 }
                 continue;
             };
+            if let UserEvent::Pane { id, event: PaneEvent::Decisions(_, term, reply) } = event {
+                assert_eq!(id, PaneId(9));
+                assert!(matches!(mode, "memory" | "memory_resume" | "memory_off"));
+                if term.is_none() {
+                    assert!(reply.send("true"));
+                    continue;
+                }
+                assert_eq!(term.as_deref(), Some("migrations"));
+                assert!(!answered);
+                let result = if mode == "memory_off" { "[]" } else { r#"[{"decision":"Use sqlx for migrations"}]"# };
+                assert!(reply.send(result));
+                answered = true;
+                continue;
+            }
             let UserEvent::Pane {
                 id,
                 event: PaneEvent::Codex(report, reply),
@@ -225,6 +241,8 @@ fn actual_codex_terminal_and_needs_you_menu() {
                 assert_eq!(status.session_cwd(), root.join("work").to_str());
                 if mode == "resume" {
                     assert_eq!(thread, seen[0]);
+                } else if matches!(mode, "memory_resume" | "memory_off") {
+                    assert_eq!(&thread, seen.last().unwrap());
                 } else {
                     assert!(!seen.contains(&thread));
                     seen.push(thread);

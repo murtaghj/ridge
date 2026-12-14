@@ -1,0 +1,276 @@
+//! Only reviewed answers can become project memory. No transcript or
+//! request text is part of the query result.
+use serde::{Deserialize, Serialize};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Project {
+    root: PathBuf,
+    dev: u64,
+    inode: u64,
+    created: Option<std::time::SystemTime>,
+}
+
+impl Project {
+    pub fn name(&self) -> &str {
+        self.root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn current(&self) -> bool {
+        Self::at(&self.root).as_ref() == Some(self)
+    }
+
+    #[cfg(not(unix))]
+    pub fn at(_: &Path) -> Option<Self> {
+        None
+    }
+
+    /// A .git file alone cannot bind an unrelated checkout to a project.
+    /// Check both sides of the worktree registration and the common directory.
+    #[cfg(unix)]
+    pub fn at(cwd: &Path) -> Option<Self> {
+        use std::{fs, os::unix::fs::MetadataExt};
+        if !cwd.is_absolute() {
+            return None;
+        }
+        let cwd = cwd.canonicalize().ok()?;
+        for root in cwd.ancestors().take(64) {
+            let dot = root.join(".git");
+            let meta = match dot.symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                r => r.ok()?,
+            };
+            let common = if meta.is_dir() {
+                dot
+            } else if meta.is_file() {
+                let admin = pointer(&dot, "gitdir: ")?;
+                let common = pointer(&admin.join("commondir"), "")?;
+                if common.file_name()? != ".git"
+                    || admin.parent()? != common.join("worktrees")
+                    || pointer(&admin.join("gitdir"), "")? != dot
+                    || !admin.join("HEAD").symlink_metadata().ok()?.is_file()
+                {
+                    return None;
+                }
+                common
+            } else {
+                return None;
+            };
+            let m = fs::symlink_metadata(&common).ok()?;
+            if !m.is_dir()
+                || !common.join("HEAD").symlink_metadata().ok()?.is_file()
+                || !common.join("objects").symlink_metadata().ok()?.is_dir()
+                || !common.join("refs").symlink_metadata().ok()?.is_dir()
+            {
+                return None;
+            }
+            let root = common.parent()?;
+            if root.to_str()?.chars().any(|c| {
+                c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            }) {
+                return None;
+            }
+            return Some(Self {
+                root: root.into(),
+                dev: m.dev(),
+                inode: m.ino(),
+                created: m.created().ok(),
+            });
+        }
+        None
+    }
+}
+
+#[cfg(unix)]
+fn pointer(file: &Path, prefix: &str) -> Option<PathBuf> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(4097).read_to_string(&mut text).ok()?;
+    if text.len() > 4096 {
+        return None;
+    }
+    let path = text.trim_end_matches(['\n', '\r']).strip_prefix(prefix)?;
+    if path.is_empty() || path.contains(['\n', '\r']) {
+        return None;
+    }
+    file.parent()?.join(path).canonicalize().ok()
+}
+
+pub const LIMIT: usize = 50;
+pub const MAX_TEXT: usize = 800;
+pub const MAX_QUERY: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub id: u64,
+    pub project: Project,
+    pub text: String,
+    pub at: u64,
+    pub via: Origin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    Claude,
+    Codex,
+    Ridge,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Memory {
+    pub revision: u64,
+    pub off: bool,
+    pub disabled: Vec<Project>,
+    pub kept: Vec<Kept>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Global(bool),
+    Project(Project, bool),
+    Keep(u64, Project),
+    Replace(u64, Project),
+    Retire(u64, Project),
+}
+
+impl Memory {
+    pub fn enabled(&self, p: &Project) -> bool {
+        !self.off && !self.disabled.contains(p)
+    }
+
+    pub fn valid(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut counts = std::collections::HashMap::new();
+        self.kept.iter().all(|e| {
+            let n = counts.entry(&e.project).or_insert(0);
+            *n += 1;
+            e.id > 0
+                && e.id < i64::MAX as u64
+                && seen.insert(e.id)
+                && *n <= LIMIT
+                && valid_text(&e.text)
+        })
+    }
+
+    pub fn apply(
+        &mut self,
+        edit: &Edit,
+        draft: &str,
+        records: &[super::inbox::Record],
+    ) -> Result<(), &'static str> {
+        use Edit::*;
+        const CHANGED: &str = "Project or decision changed. Reopen Needs You.";
+        let revision = self.revision.checked_add(1).ok_or(CHANGED)?;
+        match edit {
+            Global(on) => self.off = !on,
+            Project(p, on) => {
+                if !p.current() {
+                    return Err(CHANGED);
+                }
+                self.disabled.retain(|old| old != p);
+                if !on {
+                    self.disabled.push(p.clone())
+                }
+            }
+            Keep(id, p) | Replace(id, p) | Retire(id, p) => {
+                if !matches!(edit, Retire(..)) && (!p.current() || !self.enabled(p)) {
+                    return Err(CHANGED);
+                }
+                let text = draft.trim();
+                if !matches!(edit, Retire(..)) && !valid_text(text) {
+                    return Err("Use a short, single-line decision (up to 800 bytes).");
+                }
+                let via = if matches!(edit, Keep(..)) {
+                    let record = records
+                        .iter()
+                        .find(|r| {
+                            r.id == *id
+                                && r.project.as_ref() == Some(p)
+                                && r.kind == super::inbox::Kind::Decision
+                                && r.outcome.is_some()
+                        })
+                        .ok_or(CHANGED)?;
+                    if self.kept.iter().any(|k| k.id == *id) {
+                        return Err(CHANGED);
+                    }
+                    if self.kept.iter().filter(|k| k.project == *p).count() >= LIMIT {
+                        return Err("Project full. Retire a decision in Memory first.");
+                    }
+                    if record.session.starts_with("claude-") {
+                        Origin::Claude
+                    } else if record.session.starts_with("codex-") {
+                        Origin::Codex
+                    } else {
+                        Origin::Ridge
+                    }
+                } else {
+                    let i = self
+                        .kept
+                        .iter()
+                        .position(|k| k.id == *id && k.project == *p)
+                        .ok_or(CHANGED)?;
+                    self.kept.remove(i).via
+                };
+                if !matches!(edit, Retire(..)) {
+                    self.kept.push(Kept {
+                        id: *id,
+                        project: p.clone(),
+                        text: text.into(),
+                        at: super::inbox::now(),
+                        via,
+                    });
+                }
+            }
+        }
+        self.revision = revision;
+        Ok(())
+    }
+
+    pub fn query(&self, p: &Project, term: &str) -> String {
+        if term.len() > MAX_QUERY || !self.enabled(p) || !p.current() {
+            return "[]".into();
+        }
+        let term = term.trim().to_lowercase();
+        let mut rows = Vec::new();
+        for k in self
+            .kept
+            .iter()
+            .rev()
+            .filter(|k| k.project == *p && k.text.to_lowercase().contains(&term))
+            .take(5)
+        {
+            rows.push(serde_json::json!({"decision":k.text,"via":k.via,"unix_time":k.at}));
+            if serde_json::to_string(&rows).unwrap().len() > 2048 {
+                rows.pop();
+                break;
+            }
+        }
+        serde_json::to_string(&rows).unwrap()
+    }
+}
+
+fn valid_text(t: &str) -> bool {
+    !t.trim().is_empty()
+        && t.len() <= MAX_TEXT
+        && !t
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}

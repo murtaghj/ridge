@@ -10,6 +10,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         #[cfg(unix)]
         Some("codex") => Some(crate::agent::codex::launch(&args[1..])),
         #[cfg(unix)]
+        Some("decisions") => Some(decisions(&args[1..])),
+        #[cfg(unix)]
         Some("storage") => Some(crate::agent::profile::configure(&args[1..])),
         Some("--private" | "--unlock") if args.len() == 1 => None,
         Some("hook") => {
@@ -40,6 +42,24 @@ pub fn run(args: &[String]) -> Option<i32> {
         },
         None => None,
     }
+}
+
+#[cfg(unix)]
+fn decisions(args: &[String]) -> i32 {
+    let term = match args {
+        [] => "",
+        [opt, text] if opt == "--query" && text.len() <= crate::agent::memory::MAX_QUERY => text.as_str(),
+        _ => {
+            eprintln!("usage: ridge decisions [--query <text>] (maximum 256 bytes)");
+            return 2;
+        }
+    };
+    let rows = std::env::var_os("RIDGE_SOCKET").and_then(|socket| {
+        let pane = std::env::var("RIDGE_PANE").ok()?.parse::<u64>().ok()?;
+        crate::hook_server::memory_request(std::path::Path::new(&socket), &pane.to_string(), Some(term))
+    });
+    println!("{}", rows.as_deref().unwrap_or("[]"));
+    0
 }
 
 /// Whether `args` are only what macOS or a debugger adds when launching an

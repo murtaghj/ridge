@@ -23,6 +23,12 @@ pub const TOO_LONG: &str = "the answer was too long to deliver";
 /// How long either end waits on the other.
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionQuery {
+    ridge_decisions: Option<String>,
+}
+
 /// Listens until dropped, then removes its socket.
 pub struct HookServer {
     path: PathBuf,
@@ -57,6 +63,18 @@ impl HookServer {
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let mut message = String::new();
                 if (&stream).take(MAX_MESSAGE).read_to_string(&mut message).is_err() {
+                    continue;
+                }
+                if let Some((pane, body)) = message.split_once('\n')
+                    && let Some(body) = body.strip_prefix("memory-v1 ")
+                {
+                    if let Ok(id) = pane.parse()
+                        && let Ok(query) = serde_json::from_str::<DecisionQuery>(body)
+                        && query.ridge_decisions.as_ref().is_none_or(|q| q.len() <= crate::agent::memory::MAX_QUERY)
+                        && let Some(peer) = crate::agent::memory_peer::Peer::from_stream(&stream)
+                    {
+                        proxy.send_to(PaneId(id), PaneEvent::Decisions(peer, query.ridge_decisions, crate::events::Reply::new(stream)));
+                    }
                     continue;
                 }
                 if let Some((pane, report)) = crate::agent::codex::Report::decode(&message) {
@@ -187,6 +205,16 @@ pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+/// The pane must have inherited the new server's memory capability. Old
+/// servers must never see a query as a hook or status report.
+pub(crate) fn memory_request(socket: &Path, pane: &str, term: Option<&str>) -> Option<String> {
+    if std::env::var_os("RIDGE_MEMORY_V1").as_deref() != Some(socket.as_os_str()) {
+        return None;
+    }
+    let msg = format!("memory-v1 {}", serde_json::json!({"ridge_decisions": term}));
+    ask_script(socket, pane, &msg, Duration::from_millis(750)).ok().flatten()
+}
+
 /// Send one hook report (`ridge hook` does this). Quick to fail: a hook
 /// must never hold its agent up.
 pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
@@ -240,6 +268,7 @@ pub fn pane_env(socket: &Path, pane: PaneId) -> Vec<(String, String)> {
     let mut env = vec![
         ("RIDGE_SOCKET".to_string(), socket.to_string_lossy().into_owned()),
         ("RIDGE_PANE".to_string(), pane.0.to_string()),
+        ("RIDGE_MEMORY_V1".to_string(), socket.to_string_lossy().into_owned()),
     ];
     if let Ok(exe) = std::env::current_exe() {
         env.push(("RIDGE_BIN".to_string(), exe.to_string_lossy().into_owned()));

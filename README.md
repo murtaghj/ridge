@@ -186,17 +186,53 @@ note to **History**. Both actions change only the log. A monitor must
 report a failure for Ridge to know about it.
 
 Message previews stay in memory. The local log contains decision text,
-failure reasons, tab titles, conversation identifiers, timestamps and any
+failure reasons, tab titles, conversation identifiers, project paths, timestamps and any
 answers or notes you record. It retains open items and up to 300 closed
 items. By default this is a private, unencrypted JSON file. On macOS the file is
 `~/Library/Application Support/Ridge/inbox.json`. Linux uses
 `~/.local/share/ridge/inbox.json`. Keep secrets out of decision and
 failure text. Close all Ridge instances before removing the file to
-clear the unencrypted log.
+clear the unencrypted log. Project memory has its own storage and retention.
+
+### Project memory
+
+**On by default, empty until you choose what to share.** In **Needs You →
+History**, choose **Keep for project** on an answered decision. Check the
+project path, edit the wording and confirm. Only decisions recorded with
+a verified Git project have this option. The lookup returns the text you
+kept, its source and a timestamp. It excludes the original question,
+other answers, incidents and transcripts.
+
+In **Needs You → Memory**, turn off lookups and new saves everywhere
+or just for the active tab's project. Both switches survive a restart.
+Turning memory back on globally respects individual project settings.
+Agents keep any text they already received. **Replace** changes future
+results and **Retire** removes a decision from memory. **Manage saved**
+lets you retire entries even while memory is off or after moving a repo.
+
+- Linked Git worktrees share up to 50 kept decisions. Separate clones
+  and moved repositories start with their own empty memory and settings.
+- In a Ridge tab, run `ridge decisions` for up to five recent entries
+  or `ridge decisions --query migrations` for a case-insensitive search.
+  Results are JSON, limited to 2 KiB. An empty list means there are no
+  matches or access is unavailable.
+- Update the Claude Code add-on to version 7 for lookup instructions.
+  Integrated Codex can call `ridge_decisions` directly in conversations
+  started with memory enabled. Start a new conversation if the tool is
+  missing. Codex can remember the tool definition on resume. Standalone
+  Codex cannot use it. Set `RIDGE_CODEX_MEMORY=0` to disable the tool in Ridge.
+  Use the switches in **Memory** to disable all Ridge lookups.
+
+By default, Ridge stores kept text and both switches in unencrypted
+`project-memory.json` beside `inbox.json`. With encrypted storage they
+live in the same SQLCipher database as the inbox. Private runs skip
+project memory. Programs running in the project can use the lookup,
+and returned text may enter an agent's transcript. Keep secrets out.
+The project check cannot isolate programs running under your OS account.
 
 ### Encrypted storage preview
 
-This is opt-in. Ridge can keep its decisions, incidents, answers, session
+This is opt-in. Ridge can keep its decisions, incidents, answers, project memory, session
 snapshots, last five layouts and saved terminal scrollback in one SQLCipher
 database. The app asks for a passphrase on each launch. Keep it in your
 password manager. **There is no passphrase reset.** Only one process can
@@ -207,8 +243,8 @@ Quit all Ridge windows, then run one setup command in another terminal.
 Use the binary from this build, for example `target/release/ridge` after
 `cargo build --release --locked`.
 
-- `ridge storage create --import` copies the current inbox, session, history
-  and scrollback for the saved plain terminal tabs into a new encrypted profile.
+- `ridge storage create --import` copies the current inbox, project memory, session,
+  history and scrollback for the saved plain terminal tabs into a new encrypted profile.
 - `ridge storage create` starts with an empty encrypted profile. Import is
   only available during creation.
 - `ridge --unlock` opens the encrypted profile from a terminal. A normal
@@ -244,8 +280,7 @@ both the marker and the database returns future launches to unencrypted storage.
 This protects Ridge's stored records at rest. It does not isolate a running
 agent or cover shell history, provider transcripts, the clipboard, the
 separate budget tracker, OS logs or other applications. Notifications omit
-message content in encrypted and private runs. No agent gains a new API
-for reading these records.
+message content in encrypted and private runs.
 
 ### Codex
 

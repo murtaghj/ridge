@@ -720,12 +720,14 @@ pub fn draw_needs_you(
         panel.rects.push(rounded(outer, palette::row(), L::CARD_RADIUS));
         let x = field.x;
         let right = field.right();
-        let title = format!("{}   ·   {}", edit.card.label(), edit.card.title);
+        let title = format!("{}   ·   {}", if edit.sharing() || edit.confirming() { edit.action.label().into() } else { edit.card.label() }, edit.card.title);
         line(cache, s, &[run(&title, palette::active_title(), 600)], 16.0 * s, x, outer.y + 27.0, right, &mut panel.glyphs);
         let reading = edit.action == Action::Inspect;
-        let limit = if reading { submit.y - 24.0 } else { field.y - 36.0 };
+        let confirm = edit.confirming();
+        let limit = if reading || confirm { submit.y - 24.0 } else { field.y - 36.0 };
         let n = ((limit - outer.y - 46.0) / 21.0).max(0.0) as usize;
-        let lines = super::card_text::review_lines(cache, &edit.card.body(), s, field.w);
+        let body = if edit.sharing() { format!("{}\n\n{}", edit.card.message, edit.draft) } else { edit.card.body() };
+        let lines: Vec<_> = body.lines().flat_map(|part| super::card_text::review_lines(cache, part, s, field.w)).collect();
         let start = edit.offset.min(lines.len().saturating_sub(n));
         for (k, text) in lines.iter().skip(start).take(n).enumerate() {
             line(cache, s, &[run(text, palette::card_body(), 400)], px, x, outer.y + 56.0 + 21.0 * k as f32, right, &mut panel.glyphs);
@@ -734,9 +736,17 @@ pub fn draw_needs_you(
             let progress = format!("Scroll   {}–{} of {}", start + 1, start + n, lines.len());
             list_line(cache, s, &[run(&progress, palette::title(), 400)], small, x, submit.centre().1, submit.x - 12.0, true, &mut panel.glyphs);
         }
-        if !reading {
-            let warning = if edit.over_limit { Some("Text too long. Nothing added. Limit 1,200 characters.") } else { edit.warning };
+        if confirm {
+            panel.rects.push(rounded(cancel, palette::deny_button(), 8.0));
+            centred_label(cache, "Cancel", palette::title(), cancel, s, panel);
+            if let Some(warning) = edit.warning {
+                line(cache, s, &[run(warning, palette::waiting(), 500)], by, x, submit.y - 14.0, right, &mut panel.glyphs);
+            }
+        }
+        if !reading && !confirm {
+            let warning = edit.limit_warning().or(edit.warning);
             let hint = warning.unwrap_or(match edit.action {
+                Action::Keep | Action::Replace => "Up to 800 bytes. Use ⌘/Ctrl + Backspace to clear.",
                 Action::Draft => "Copies your draft and opens the tab. Review and paste it there to send.",
                 Action::Reply => "Sends a new message to this Codex conversation.",
                 Action::Record => "Saved in local history. Reply to the agent separately in its tab.",
@@ -764,7 +774,7 @@ pub fn draw_needs_you(
                 centred_label(cache, "Cancel", palette::title(), cancel, s, panel);
             }
         }
-        let enable = reading || (!edit.pending && !edit.over_limit && !edit.draft.trim().is_empty());
+        let enable = reading || confirm || (!edit.pending && edit.limit_warning().is_none() && !edit.draft.trim().is_empty());
         panel.rects.push(rounded(submit, if enable { palette::close_button() } else { palette::deny_button() }, 8.0));
         centred_label(cache, edit.submit_label(), if enable { palette::close_button_text() } else { palette::title() }, submit, s, panel);
         return;
@@ -828,7 +838,7 @@ pub fn draw_needs_you(
             // Laid out apart (`layout.plan`), below.
             ListItem::Plan(_) => {},
             ListItem::Nav(nav) => {
-                let edge = if rect.w < 720.0 { right } else { rect.x + 140.0 };
+                let edge = if rect.w < 846.0 { right } else { rect.x + 140.0 };
                 line(cache, s, &[run("Needs You", palette::active_title(), 600)], 21.0 * s, rect.x, rect.y + 26.0, edge, &mut frame.glyphs);
                 for (view, label, bounds) in nav.tabs(*rect) {
                     let selected = menu.view == view;
@@ -861,7 +871,9 @@ pub fn draw_needs_you(
                 };
                 frame.rects.push(rounded(*rect, if menu.selected == Some(i) { palette::row_selected() } else { palette::row() }, L::CARD_RADIUS));
                 let (x, right, cy) = (rect.x + 20.0, rect.right() - 20.0, rect.y + 24.0);
-                let age = list_line(cache, s, &[run(&card.age(), palette::title(), 400)], by, x, cy, right, true, &mut frame.glyphs);
+                let age = if card.at == 0 { 0.0 } else {
+                    list_line(cache, s, &[run(&card.age(), palette::title(), 400)], by, x, cy, right, true, &mut frame.glyphs)
+                };
                 frame.rects.push(dot(x + 4.0, cy, accent));
                 line(
                     cache,
@@ -885,7 +897,7 @@ pub fn draw_needs_you(
                     line(cache, s, &[run(&card.background, palette::working(), 400)], by, x, rect.y + rect.h - 72.0, right, &mut frame.glyphs);
                 }
                 for (action, bounds) in card.actions(*rect) {
-                    let primary = matches!(action, Action::Reply | Action::Acknowledge);
+                    let primary = matches!(action, Action::Reply | Action::Acknowledge | Action::Keep | Action::Enable);
                     let (bg, ink) = if primary { (accent, palette::close_button_text()) } else { (palette::deny_button(), palette::active_title()) };
                     frame.rects.push(rounded(bounds, bg, 8.0));
                     centred_label(cache, super::inbox::Card::action_label(action, bounds.w), ink, bounds, s, frame);

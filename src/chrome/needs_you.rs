@@ -244,7 +244,7 @@ impl LastLook {
     }
 
     pub fn record(&mut self, menu: &NeedsYouMenu, layout: &DropdownLayout) {
-        if menu.review.is_some() || menu.editor.is_some() { return; }
+        if menu.review.is_some() || menu.editor.is_some() || menu.view == super::inbox::View::Memory { return; }
         for (i, rect) in layout.items.iter().enumerate() {
             if let ListItem::Entry(card) = &menu.items[layout.first + i]
                 && layout.shows(Rect { h: rect.h.min(105.0), ..*rect }) {
@@ -266,6 +266,8 @@ impl LastLook {
 
 pub struct NeedsYouMenu {
     pub view: super::inbox::View,
+    pub project: Option<crate::agent::memory::Project>,
+    pub manage_saved: bool,
     pub age_wake: Instant,
     pub editor: Option<super::inbox::Editor>,
     pub last_look: LastLook,
@@ -295,7 +297,7 @@ impl NeedsYouMenu {
     /// Opens with the first row selected.
     pub fn new(items: Vec<ListItem>) -> NeedsYouMenu {
         let change_count = items.iter().filter(|i| matches!(i, ListItem::Row(_))).count();
-        let mut menu = NeedsYouMenu { age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
+        let mut menu = NeedsYouMenu { manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
         menu.selected = menu.rows().first().copied();
         menu
     }
@@ -917,6 +919,7 @@ impl DropdownLayout {
     /// Reuse the heading, the scroll cue or the empty line. Drawing and
     /// hit testing share these bounds even when the first card is a team.
     pub fn filters(&self, items: &[ListItem]) -> Option<[Rect; 2]> {
+        if matches!(items.first(), Some(ListItem::Nav(n)) if n.memory) { return None; }
         let bar = if self.first == 0 && matches!(items.first(),Some(ListItem::Nav(_))) {
             let bar = *self.items.first()?;
             Rect { y:bar.y+10.0, h:32.0, ..bar }
@@ -929,7 +932,7 @@ impl DropdownLayout {
         } else { return None };
         if bar.w < 156.0 || bar.h < 22.0 { return None; }
         let h = (bar.h - 2.0).min(30.0);
-        let w = if bar.w >= 390.0 && !(matches!(items.first(),Some(ListItem::Nav(_))) && (720.0..776.0).contains(&bar.w)) { 166.0 } else { 80.0 };
+        let w = if bar.w >= 390.0 && !(matches!(items.first(),Some(ListItem::Nav(_))) && (846.0..852.0).contains(&bar.w)) { 166.0 } else { 80.0 };
         let changes = Rect { x: bar.right() - w, y: bar.centre().1 - h / 2.0, w, h };
         Some([Rect { x: changes.x - 46.0, w: 46.0, ..changes }, changes])
     }

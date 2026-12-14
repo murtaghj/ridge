@@ -1,6 +1,6 @@
 # Ridge roadmap
 
-What is planned and not yet built, as of 2026-12-12. Nearest first within
+What is planned and not yet built, as of 2026-12-14. Nearest first within
 each section. The README says what Ridge does today.
 
 ## Next
@@ -9,6 +9,14 @@ each section. The README says what Ridge does today.
 - A config file for font, theme and keys.
 - Cmd+click on `path:line` opens the file at that line in the editor.
 - An independent code review of everything since the Claude hooks work.
+
+## Project memory for Claude Code and Codex
+
+- Consider a hint when the project has kept decisions. Leave the text
+  out of the conversation until the agent asks for it.
+- Let people write a short lesson when they resolve an incident. Use
+  the same review and retirement controls as kept decisions. Keep raw
+  incident reports private.
 
 ## Agents plugging into Ridge
 

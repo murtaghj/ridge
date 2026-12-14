@@ -662,7 +662,7 @@ impl App {
             window.keep_buttons_placed();
             window.set_board(waiting, awake);
             if window.needs_you_open() {
-                window.update_needs_you(items.clone());
+                window.update_needs_you(items.clone(), &self.ctx.inbox);
             }
         }
     }
@@ -699,6 +699,7 @@ impl App {
                 self.drop_dragged(event_loop, moving, pane, global);
             },
             WindowOutcome::OpenNeedsYou => {
+                self.ctx.inbox.refresh();
                 #[cfg(unix)]
                 { self.local_budget = Default::default(); }
                 let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
@@ -709,7 +710,7 @@ impl App {
             WindowOutcome::FilterNeedsYou(changes) => {
                 let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
-                    window.filter_needs_you(changes, items);
+                    window.filter_needs_you(changes, items, &self.ctx.inbox);
                 }
             },
             WindowOutcome::Followup { pane, ticket, text } => {
@@ -890,7 +891,7 @@ impl ApplicationHandler<UserEvent> for App {
         let outcome = window.pane_event(id, event, &mut self.ctx);
         // A subsequent turn can arrive in this same event loop batch.
         if observe && let Some(row) = window.agent_rows(Instant::now()).iter().find(|r|r.pane==id) {
-            self.ctx.inbox.observe(row);
+            self.ctx.inbox.observe_in(row, window.pane_project(id));
         }
         self.apply(event_loop, wid, outcome);
     }

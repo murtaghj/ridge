@@ -186,16 +186,17 @@ pub fn settings_path(home: &Path) -> PathBuf {
 }
 
 /// The add-on's version: one more each time what it installs changes.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// What each version brought, from the first.
-pub const NEW: [&str; 6] = [
+pub const NEW: [&str; 7] = [
     "tab status, questions and plan usage",
     "answers in the list no longer time out",
     "shows when a turn fails",
     "teaches Claude the ridge command",
     "Claude can open tabs with ridge tab new",
     "Claude names the tabs it opens",
+    "Claude can look up saved project decisions",
 ];
 
 /// What the current version brought.

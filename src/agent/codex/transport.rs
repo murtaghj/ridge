@@ -351,7 +351,8 @@ fn relay(
                     Ok(Message::Text(text)) => {
                         startup.client(&text)?;
                         if router.client(&text) {
-                            send(input, &text)?;
+                            let registered = router.register_memory(&text);
+                            send(input, registered.as_deref().unwrap_or(&text))?;
                             if skill.is_some()
                                 && serde_json::from_str::<Value>(&text)
                                     .is_ok_and(|v| v["method"] == "initialized")
@@ -399,8 +400,12 @@ fn relay(
                                 router.ready();
                             }
                         }
-                        router.server(text);
-                        ws.send(Message::text(text)).map_err(io::Error::other)?;
+                        if let Some(response) = router.memory_response(text) {
+                            send(input, &response.to_string())?;
+                        } else {
+                            router.server(text);
+                            ws.send(Message::text(text)).map_err(io::Error::other)?;
+                        }
                     }
                     line.clear();
                 }

@@ -24,6 +24,7 @@ mode, *resume = sys.argv[4:]
 work = root / "work"
 codex = root / "home" / ".codex"
 tools = []
+memory_test = mode in ("memory", "memory_resume", "memory_off")
 answers = []
 skills = []
 
@@ -50,9 +51,14 @@ class LocalModel(BaseHTTPRequestHandler):
         main = bool(data.get("tools"))
         if main:
             skills.append("/ridge/SKILL.md" in json.dumps(data))
-        if main and not tools and mode not in ("resume","reply"):
+        if main and not tools and mode not in ("resume", "reply"):
             tools.append(mode)
-            if mode in ("question", "native"):
+            if memory_test:
+                namespace = next((t for t in data["tools"] if "ridge_memory_v1" in t.get("name", "")), None)
+                assert namespace and any(t["name"] == "ridge_decisions" for t in namespace["tools"]), [t.get("name") for t in data["tools"]]
+                args = dict(query="migrations")
+                call = dict(name="ridge_decisions", namespace=namespace["name"])
+            elif mode in ("question", "native"):
                 options = [dict(label=name, description=name + " only")
                            for name in ["Staging", "Local"]]
                 args = dict(questions=[dict(header="Target", question="Which target?",
@@ -67,7 +73,7 @@ class LocalModel(BaseHTTPRequestHandler):
                                     "*** Add File: harmless.txt\n+demo\n*** End Patch\nPATCH")
                 call = dict(name="exec_command")
             emit("response.output_item.done",
-                 item=dict(type="function_call", id="fc_1", call_id="call1",
+                 item=dict(type="function_call", id=f"fc_{mode}", call_id=f"call_{mode}",
                            arguments=json.dumps(args), **call))
         else:
             for item in data.get("input", []):
@@ -93,6 +99,8 @@ class LocalModel(BaseHTTPRequestHandler):
 def run():
     server = HTTPServer(("127.0.0.1", 0), LocalModel)
     work.mkdir(exist_ok=True)
+    if mode == "memory":
+        subprocess.run(["git", "init", "-q", str(work)], check=True)
     codex.mkdir(parents=True, exist_ok=True)
     (codex / "config.toml").write_text(f'''model = "gpt-5.4"
 model_provider = "ridge_fixture"
@@ -118,7 +126,7 @@ trust_level = "trusted"
         launcher.symlink_to(ridge)
     env = dict(TERM="xterm-256color", LANG="en_US.UTF-8", HOME=str(codex.parent),
                CODEX_HOME=str(codex), PATH=str(launcher.parent) + ":" + os.environ["PATH"],
-               RIDGE_SOCKET=str(socket), RIDGE_PANE="9", RIDGE_BIN=str(ridge),
+               RIDGE_SOCKET=str(socket), RIDGE_MEMORY_V1=str(socket), RIDGE_PANE="9", RIDGE_BIN=str(ridge),
                TMPDIR=str(root) + "/", SHELL="/bin/zsh" if sys.platform == "darwin" else "/bin/bash", USER="qa")
     if mode == "reply":
         env["RIDGE_CODEX_REPLIES"] = "1"
@@ -126,6 +134,8 @@ trust_level = "trusted"
     args = program + ["--no-alt-screen", "-c", "model_context_window=15000"]
     args.extend(["resume", *resume] if resume else
                 ["-s", "read-only", "-a", "on-request", "local-test"])
+    if memory_test and resume:
+        args.append("local-test-" + mode)
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 125, 0, 0))
     stop = root / "stop"
@@ -181,6 +191,9 @@ trust_level = "trusted"
             assert any(skills), "Ridge skill missing from the local model's instructions"
         if mode in ("question", "native"):
             assert json.loads(answers[-1])["answers"]["target"]["answers"] == ["Staging"]
+        if memory_test:
+            expected = [] if mode == "memory_off" else [{"decision": "Use sqlx for migrations"}]
+            assert json.loads(answers[-1]) == expected, answers[-1]
         if mode == "file":
             assert "rejected" in answers[-1] and not (work / "harmless.txt").exists()
         if mode == "resume":

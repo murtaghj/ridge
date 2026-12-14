@@ -13,6 +13,9 @@ pub mod detect;
 pub mod grants;
 pub mod hooks;
 pub mod inbox;
+pub mod memory;
+#[cfg(unix)]
+pub mod memory_peer;
 #[cfg(unix)]
 mod encrypted;
 pub mod profile;
