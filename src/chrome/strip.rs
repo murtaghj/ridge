@@ -19,7 +19,9 @@ impl StripMetrics {
     pub const HEIGHT: f32 = 46.0;
     pub const TAB_H: f32 = 36.0;
     pub const TAB_MAX_W: f32 = 224.0;
-    pub const TAB_PAD_L: f32 = 14.0;
+    // Keep two digits visible beside the icon at 15 tabs in 1280 px.
+    // Linux reserves more width for the active title and window buttons.
+    pub const TAB_PAD_L: f32 = if cfg!(target_os = "macos") { 14.0 } else { 12.0 };
     pub const TAB_PAD_R: f32 = 8.0;
     pub const GAP: f32 = 10.0;
     const TIGHT_GAP: f32 = 7.0;
@@ -552,9 +554,9 @@ mod tests {
         // and no tab's title pays for the chip but by the common share.
         let mut pills = Pills::default();
         pills.push(1, chip_width(&open));
-        // (Roomy enough that the tab you are in needs no extra width.)
-        let plain = layout_strip(1000.0, 4, 0, None, MacOs, StripExtras::default());
-        let l = layout_strip(1000.0, 4, 0, None, MacOs, StripExtras { pills, ..Default::default() });
+        // Room for four equal tabs and the chip even with wider Linux fonts.
+        let plain = layout_strip(1152.0, 4, 0, None, MacOs, StripExtras::default());
+        let l = layout_strip(1152.0, 4, 0, None, MacOs, StripExtras { pills, ..Default::default() });
         let room = chip_width(&open) + 2.0 * CHIP_GAP;
         assert_eq!(l.tabs[1].rect.x, l.tabs[0].rect.right() + room);
         assert_eq!(l.tabs[2].rect.x, l.tabs[1].rect.right());
@@ -779,6 +781,19 @@ mod tests {
                 assert!(l.plus.right() <= limit, "n={n} {platform:?}");
                 if platform == MacOs {
                     assert!(l.tabs[0].rect.x >= 90.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fifteen_tabs_keep_their_two_digit_labels_next_to_the_wider_active_tab() {
+        for platform in [MacOs, Linux] {
+            for active in [0, 7, 14] {
+                let layout = layout_strip(1280.0, 15, active, None, platform, waiting(2));
+                for (index, slot) in layout.tabs.iter().enumerate() {
+                    let min = if index == active { M::ACTIVE_TITLE_CHARS as f32 * M::TITLE_CHAR_W } else { 16.0 };
+                    assert!(slot.title.is_some_and(|title| title.w >= min), "{platform:?}, tab {index}: {slot:?}");
                 }
             }
         }
