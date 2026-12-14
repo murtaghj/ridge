@@ -510,6 +510,16 @@ pub fn filtered(mut items: Vec<ListItem>, view: View, last: &LastLook, changes: 
     (rows, count)
 }
 
+pub struct EditorLayout {
+    pub outer: Rect,
+    pub field: Rect,
+    pub submit: Rect,
+    pub cancel: Rect,
+    pub lines: Vec<String>,
+    pub start: usize,
+    pub visible: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Editor {
     pub card: Card,
@@ -546,6 +556,10 @@ impl Editor {
                             .into();
                 }
                 (Edit::Global(true) | Edit::Project(_, true), Action::Enable) => {
+                    card.title = match op {
+                        Edit::Project(p, _) => p.name().into(),
+                        _ => "All projects".into(),
+                    };
                     card.message = "Allow lookups of kept decisions again?".into();
                     card.context = match op {
                         Edit::Project(p, _) => p.root().display().to_string(),
@@ -618,9 +632,50 @@ impl Editor {
             _ => self.action.label(),
         }
     }
-    pub fn bounds(panel: Rect) -> [Rect; 4] {
-        let w = (panel.w - 24.0).clamp(0.0, 700.0);
-        let h = (panel.h - 20.0).clamp(0.0, 380.0);
+    /// Measure the same wrapped lines for drawing and mouse input. Short
+    /// confirmations only need a title, their text and the action row.
+    pub fn layout(&self, panel: Rect, cache: &crate::render::glyphs::GlyphCache, scale: f32) -> EditorLayout {
+        use super::card_text::{draft_tail, review_lines};
+        let reading = self.action == Action::Inspect;
+        let editing = !reading && !self.confirming();
+        let width = if self.confirming() {
+            464.0
+        } else if reading {
+            600.0
+        } else {
+            540.0
+        };
+        let w = (panel.w - 24.0).clamp(0.0, width);
+        let room = (w - 40.0).max(0.0);
+        let body = self.card.body();
+        let mut lines: Vec<_> = body.lines().flat_map(|s| review_lines(cache, s, scale, room)).collect();
+        // Already visible in the field? Avoid repeating the decision. A
+        // clipped draft still gets a full, scrollable preview before saving.
+        if self.sharing()
+            && draft_tail(
+                cache,
+                &self.draft,
+                super::needs_you::ListMetrics::OPTION_PX * scale,
+                (room - 28.0).max(0.0) * scale,
+            ) != self.draft
+        {
+            lines.extend(review_lines(cache, &self.draft, scale, room));
+        }
+        let overhead = if editing {
+            196.0
+        } else if self.warning.is_some() {
+            135.0
+        } else {
+            111.0
+        };
+        let h = (overhead + 21.0 * lines.len().max(1) as f32).min((panel.h - 20.0).clamp(0.0, 380.0));
+        let visible = ((h - overhead) / 21.0).max(0.0) as usize;
+        let start = self.offset.min(lines.len().saturating_sub(visible));
+        let pad = 20.0_f32.min(w / 8.0);
+        let gap = 10.0_f32.min(w / 16.0);
+        let button_room = (w - 2.0 * pad - gap).max(0.0);
+        let cancel_w = (button_room * 0.4).min(84.0);
+        let submit_w = (button_room - cancel_w).min(136.0);
         let outer = Rect {
             x: panel.x + (panel.w - w) / 2.0,
             y: panel.y + (panel.h - h) / 2.0,
@@ -628,23 +683,31 @@ impl Editor {
             h,
         };
         let submit = Rect {
-            x: outer.right() - 156.0,
+            x: outer.right() - pad - submit_w,
             y: outer.y + h - 54.0,
-            w: 136.0,
+            w: submit_w,
             h: 34.0,
         };
         let cancel = Rect {
-            x: outer.x + 20.0,
-            w: 84.0,
+            x: submit.x - gap - cancel_w,
+            w: cancel_w,
             ..submit
         };
         let field = Rect {
             x: outer.x + 20.0,
             y: outer.y + h - 114.0,
-            w: (w - 40.0).max(0.0),
+            w: room,
             h: 42.0,
         };
-        [outer, field, submit, cancel]
+        EditorLayout {
+            outer,
+            field,
+            submit,
+            cancel,
+            lines,
+            start,
+            visible,
+        }
     }
 }
 
@@ -741,4 +804,52 @@ pub fn manage_saved(inbox: &Inbox) -> Vec<ListItem> {
         items.push(ListItem::Entry(card));
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::glyphs::GlyphCache;
+
+    #[test]
+    fn short_editors_fit_the_text_and_long_drafts_can_be_reviewed() {
+        let cache = GlyphCache::new(13.0, 2.0);
+        let panel = Rect {
+            x: 0.0,
+            y: 46.0,
+            w: 1408.0,
+            h: 835.0,
+        };
+        let mut card = from_row(None);
+        card.message = "Re-enable memory?".into();
+        let mut global = card.clone();
+        global.title = "Off".into();
+        global.memory = Some((0, Edit::Global(true)));
+        assert_eq!(Editor::new(global, Action::Enable).card.title, "All projects");
+        let confirm = Editor::new(card.clone(), Action::Enable).layout(panel, &cache, 2.0);
+        let reply = Editor::new(card.clone(), Action::Reply).layout(panel, &cache, 2.0);
+        assert!(confirm.outer.h < 160.0 && confirm.outer.w < 500.0);
+        assert!(reply.outer.h < 240.0 && reply.outer.w < 600.0);
+        assert!(reply.field.y + reply.field.h < reply.submit.y);
+        assert!(confirm.lines.len() <= confirm.visible);
+        let mut edit = Editor::new(card, Action::Keep);
+        edit.draft = "Beta only".into();
+        let short = edit.layout(panel, &cache, 2.0);
+        assert_eq!(short.lines, vec!["Re-enable memory?"]);
+        edit.draft = "a long release decision ".repeat(30) + "last";
+        for w in [320.0, 550.0, 1408.0] {
+            let area = Rect { w, h: 314.0, ..panel };
+            edit.offset = 0;
+            let top = edit.layout(area, &cache, 2.0);
+            assert!(top.visible > 0 && top.lines.len() > top.visible);
+            assert!(top.outer.w <= w && top.outer.h <= area.h);
+            assert!(top.cancel.x >= top.outer.x && top.cancel.right() < top.submit.x);
+            assert!(top.submit.right() < top.outer.right());
+            edit.offset = usize::MAX;
+            let tail = edit.layout(area, &cache, 2.0);
+            assert_eq!(tail.start + tail.visible, tail.lines.len());
+            assert!(tail.lines.last().unwrap().ends_with("last"));
+            assert_eq!(top.submit, tail.submit);
+        }
+    }
 }

@@ -714,9 +714,9 @@ pub fn draw_needs_you(
     let run = |text: &str, colour: Rgba, weight: u16| UiRun { text: text.to_string(), colour, weight };
 
     if let Some(edit) = &menu.editor {
-        use super::inbox::{Action, Editor};
+        use super::inbox::{Action, EditorLayout};
         panel.rects.push(rounded(layout.panel, palette::active_tab(), 0.0));
-        let [outer, field, submit, cancel] = Editor::bounds(layout.panel);
+        let EditorLayout { outer, field, submit, cancel, lines, start, visible: n } = edit.layout(layout.panel, cache, s);
         panel.rects.push(rounded(outer, palette::row(), L::CARD_RADIUS));
         let x = field.x;
         let right = field.right();
@@ -724,17 +724,17 @@ pub fn draw_needs_you(
         line(cache, s, &[run(&title, palette::active_title(), 600)], 16.0 * s, x, outer.y + 27.0, right, &mut panel.glyphs);
         let reading = edit.action == Action::Inspect;
         let confirm = edit.confirming();
-        let limit = if reading || confirm { submit.y - 24.0 } else { field.y - 36.0 };
-        let n = ((limit - outer.y - 46.0) / 21.0).max(0.0) as usize;
-        let body = if edit.sharing() { format!("{}\n\n{}", edit.card.message, edit.draft) } else { edit.card.body() };
-        let lines: Vec<_> = body.lines().flat_map(|part| super::card_text::review_lines(cache, part, s, field.w)).collect();
-        let start = edit.offset.min(lines.len().saturating_sub(n));
         for (k, text) in lines.iter().skip(start).take(n).enumerate() {
             line(cache, s, &[run(text, palette::card_body(), 400)], px, x, outer.y + 56.0 + 21.0 * k as f32, right, &mut panel.glyphs);
         }
         if lines.len() > n {
-            let progress = format!("Scroll   {}–{} of {}", start + 1, start + n, lines.len());
-            list_line(cache, s, &[run(&progress, palette::title(), 400)], small, x, submit.centre().1, submit.x - 12.0, true, &mut panel.glyphs);
+            let end = if reading { submit.x } else { cancel.x } - 8.0;
+            let progress = if end - x > 125.0 {
+                format!("Scroll   {}–{} of {}", start + 1, start + n, lines.len())
+            } else {
+                format!("{}/{}", start + n, lines.len())
+            };
+            list_line(cache, s, &[run(&progress, palette::title(), 400)], small, x, submit.centre().1, end, true, &mut panel.glyphs);
         }
         if confirm {
             panel.rects.push(rounded(cancel, palette::deny_button(), 8.0));
@@ -1640,7 +1640,7 @@ mod tests {
             for (k, mark) in teams.iter().enumerate() {
                 pills.push(k, chip_width(mark));
             }
-            let layout = layout_strip(1360.0, 5, active, None, Platform::MacOs, StripExtras { waiting: 0, hidden, pills });
+            let layout = layout_strip(1360.0, 5, active, None, Platform::MacOs, StripExtras { waiting: 0, hidden, pills, ..Default::default() });
             let view = StripView { standalone: &[], titles: &t, active, hovered: None, dragging: None, icons: &[TabIcon::Prompt; 5], awake: AwakeIcon::Off, native_spinners: false, needs_you_open: false, context: &[], teams };
             let mut frame = Frame::default();
             draw_strip(&view, &layout, 1.0, &mut cache(), &mut frame);

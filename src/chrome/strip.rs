@@ -133,6 +133,8 @@ pub struct StripLayout {
 /// What the strip shows besides tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StripExtras {
+    /// In macOS full screen the traffic lights live in the system bar.
+    pub fullscreen: bool,
     /// Panes waiting for the user.
     pub waiting: usize,
     /// The tabs folded away into their team's lead: bit `i` for tab `i`.
@@ -295,6 +297,7 @@ pub(crate) fn layout_strip_from(
 ) -> StripLayout {
     type M = StripMetrics;
     let x0 = match platform {
+        Platform::MacOs if extras.fullscreen => M::PAD_R,
         Platform::MacOs => M::MAC_TABS_X,
         Platform::Linux => M::LINUX_TABS_X,
     };
@@ -711,7 +714,7 @@ mod tests {
         let mut pills = Pills::default();
         pills.push(3, chip_width(&open));
         pills.push(10, chip_width(&folded));
-        let extras = StripExtras { waiting: 2, hidden: 0b111 << 11, pills };
+        let extras = StripExtras { waiting: 2, hidden: 0b111 << 11, pills, ..Default::default() };
         let active = 5;
         let l = layout_strip(1280.0, 18, active, None, MacOs, extras);
         assert!(l.tabs[active].rect.w > l.tabs[0].rect.w, "the tab you are in is the wide one");
@@ -766,6 +769,21 @@ mod tests {
         let l = layout_strip(1360.0, 2, 0, None, MacOs, StripExtras::default());
         assert_eq!(l.tabs[0].rect.x, 90.0);
         assert!(l.window_buttons.is_empty());
+    }
+
+    #[test]
+    fn fullscreen_mac_reclaims_the_button_space_for_layout_and_hit_testing() {
+        let extras = StripExtras { fullscreen: true, ..Default::default() };
+        let l = layout_strip(1360.0, 2, 0, None, MacOs, extras);
+        assert_eq!(l.tabs[0].rect.x, M::PAD_R);
+        assert!(l.window_buttons.is_empty());
+        let y = l.tabs[0].rect.centre().1;
+        assert_eq!(hit_test(&l, 20.0, y), StripHit::Tab(0));
+        assert_eq!(hit_test(&l, 4.0, y), StripHit::Empty);
+        assert_eq!(drop_index(&l, 20.0), 0);
+        let crowded = |e| layout_strip(960.0, 40, 0, None, MacOs, e).visible.len();
+        assert!(crowded(extras) > crowded(StripExtras::default()));
+        assert_eq!(layout_strip(960.0, 1, 0, None, Linux, extras).window_buttons.len(), 3);
     }
 
     #[test]

@@ -742,7 +742,12 @@ impl TermWindow {
         for (k, mark) in self.team_marks(order, &self.drawn_icons).iter().enumerate() {
             pills.push(k, crate::chrome::strip::chip_width(mark));
         }
-        StripExtras { waiting: self.board_waiting, hidden: self.hidden_mask(order), pills }
+        StripExtras {
+            fullscreen: self.window.fullscreen().is_some(),
+            waiting: self.board_waiting,
+            hidden: self.hidden_mask(order),
+            pills,
+        }
     }
 
     /// Which of the tabs, shown in `order`, are folded into their lead.
@@ -1377,7 +1382,7 @@ impl TermWindow {
     /// business, handle it as usual.
     fn inbox_input(&mut self, event: &WindowEvent, app: &mut AppCtx) -> Option<WindowOutcome> {
         use crate::agent::inbox::{Change, Delivery};
-        use crate::chrome::inbox::{Action as Act, Editor};
+        use crate::chrome::inbox::Action as Act;
         let menu = self.needs_you.as_ref()?;
         let layout = self.needs_you_layout(menu);
         let (x, y) = self.pointer();
@@ -1423,9 +1428,9 @@ impl TermWindow {
                 edit.offset = edit.offset.saturating_add_signed((dy / 21.0).round() as isize);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                let [_, _, ok, back] = Editor::bounds(layout.panel);
-                submit = ok.contains(x, y);
-                cancel = back.contains(x, y) && edit.action != Act::Inspect;
+                let dialog = edit.layout(layout.panel, &self.cache, self.scale);
+                submit = dialog.submit.contains(x, y);
+                cancel = dialog.cancel.contains(x, y) && edit.action != Act::Inspect;
             }
             WindowEvent::DroppedFile(_) | WindowEvent::Ime(_) | WindowEvent::MouseInput { .. } => {}
             _ => return None,
