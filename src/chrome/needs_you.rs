@@ -64,6 +64,15 @@ impl ListMetrics {
     /// A fixed shortcut column keeps every line of a choice aligned.
     pub const CHOICE_KEY: f32 = 19.0;
     pub const CHOICE_INDENT: f32 = Self::CHOICE_KEY + 9.0;
+
+    /// Keep the shortcut column and full type size on narrow cards by
+    /// taking space from both outer margins. Measurement and hit boxes
+    /// use the same left inset and button width.
+    pub(super) fn choice_bounds(card_width: f32) -> (f32, f32) {
+        let (left, right) = if card_width < 360.0 { (16.0, 16.0) } else { (Self::TEXT_X, Self::TEXT_RIGHT) };
+        (left, (card_width - left - right).max(0.0))
+    }
+
     /// An average narrow glyph of the list's text, as a share of its size.
     pub const CELL_EM: f32 = 0.55;
     /// A wrapped ask: characters to a line, the step between lines, and
@@ -1381,10 +1390,11 @@ fn choice_rects(card: Rect, row: &AgentRow) -> Vec<Rect> {
         return Vec::new();
     }
     let mut y = row_parts(card, row).actions_y;
+    let (left, w) = L::choice_bounds(card.w);
     choice_heights(row)
         .into_iter()
         .map(|h| {
-            let r = Rect { x: card.x + L::TEXT_X, y, w: card.w - L::TEXT_X - L::TEXT_RIGHT, h };
+            let r = Rect { x: card.x + left, y, w, h };
             y += h + (L::CHOICE_STEP - L::CHOICE_H);
             r
         })
@@ -1982,6 +1992,10 @@ mod tests {
             let lines = &row.lines.as_ref().unwrap().choices[i];
             assert_eq!(lines.concat(), *text);
             let button = layout.choices[1][i];
+            // Four lines need room for 14 full-em letters per line, plus
+            // the rounding allowance in Font::wrap_checked, on any OS.
+            let room = button.w - L::CHOICE_TEXT_X - L::CHOICE_TEXT_RIGHT - L::CHOICE_INDENT;
+            assert!(room >= 14.0 * L::OPTION_PX + 2.0, "only {room}px for the label");
             assert_eq!(button.h, L::CHOICE_H + (lines.len() - 1) as f32 * L::CHOICE_LINE_H);
             for s in lines {
                 let w = crate::render::ui_text::grapheme_widths(&cache, s, L::OPTION_PX * 2.0, 400)

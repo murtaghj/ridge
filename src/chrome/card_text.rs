@@ -47,7 +47,7 @@ pub fn prepare(
     // Collect first so each row can reuse a previously measured card.
     let tracks: Vec<_> = super::needs_you::tracks(items, width).collect();
     for track in tracks {
-        let width = track.width - L::TEXT_X - L::TEXT_RIGHT;
+        let width = track.width;
         for i in track.start..=track.start + usize::from(track.paired) {
             let (measured, remaining) = items.split_at_mut(i);
             let ListItem::Row(row) = &mut remaining[0] else {
@@ -108,7 +108,8 @@ fn choice_preview(value: &str) -> String {
 }
 
 impl CardText {
-    fn new(row: &AgentRow, width: f32, scale: f32, cache: &GlyphCache) -> Self {
+    fn new(row: &AgentRow, card_width: f32, scale: f32, cache: &GlyphCache) -> Self {
+        let width = card_width - L::TEXT_X - L::TEXT_RIGHT;
         let text = Font {
             face: Face::Interface,
             cache,
@@ -163,7 +164,8 @@ impl CardText {
                     .map(|line| (line, true)),
             );
         }
-        let inner = width - L::CHOICE_TEXT_X - L::CHOICE_TEXT_RIGHT;
+        let (_, button_width) = L::choice_bounds(card_width);
+        let inner = button_width - L::CHOICE_TEXT_X - L::CHOICE_TEXT_RIGHT;
         let mut shortened = Vec::new();
         let choices = row
             .choices
@@ -184,7 +186,7 @@ impl CardText {
             })
             .collect();
         Self {
-            width,
+            width: card_width,
             scale,
             ask,
             inset,

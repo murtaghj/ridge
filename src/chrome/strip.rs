@@ -24,7 +24,8 @@ impl StripMetrics {
     pub const TAB_PAD_L: f32 = if cfg!(target_os = "macos") { 14.0 } else { 12.0 };
     pub const TAB_PAD_R: f32 = 8.0;
     pub const GAP: f32 = 10.0;
-    const TIGHT_GAP: f32 = 7.0;
+    // The wider Linux title needs two extra pixels on a crowded strip.
+    const TIGHT_GAP: f32 = if cfg!(target_os = "macos") { 7.0 } else { 6.0 };
     pub const ICON: f32 = 14.0;
     pub const CLOSE: f32 = 20.0;
     pub const PLUS: f32 = 28.0;
