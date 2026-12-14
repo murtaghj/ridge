@@ -1617,7 +1617,13 @@ mod tests {
             }
         }
         // The tab you are in, short of room: its start and its end.
-        let here = shown(&label_active(&mut widths, &cache, &agent_titles(7, "ridge")[6], px, 40.0 * 2.0));
+        // The minimum width for Ag…07 depends on the system font.
+        // Exercise the same tight cut even with a full-em ellipsis.
+        let title = &agent_titles(7, "ridge")[6];
+        let measured = widths.measure(&cache, title, px, 600);
+        let tight = [0, 1, 6, 7].into_iter().map(|i| measured.graphemes[i].1).sum::<f32>()
+            + measured.ellipsis_w + cut_slack(px);
+        let here = shown(&label_active(&mut widths, &cache, title, px, (40.0_f32 * 2.0).max(tight.ceil())));
         assert!(here.starts_with('A') && here.ends_with("07") && here.contains('…'), "{here:?}");
         let roomy = label_active(&mut widths, &cache, &agent_titles(7, "ridge")[6], px, 300.0 * 2.0);
         assert_eq!(roomy, [("Agent 07".to_string(), false), (" — ridge".to_string(), true)]);

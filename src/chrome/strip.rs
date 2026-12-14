@@ -55,7 +55,9 @@ impl StripMetrics {
     /// spends 8 px more on its ellipsis; this leaves room for twelve
     /// capitals and the ellipsis (the test
     /// `twelve_characters_of_real_titles_fit_the_room_kept_for_them`).
-    pub const TITLE_CHAR_W: f32 = 8.25;
+    /// Linux can fall back to DejaVu Sans Bold, which needs more room
+    /// for the same twelve capitals and its full-em ellipsis.
+    pub const TITLE_CHAR_W: f32 = if cfg!(target_os = "macos") { 8.25 } else { 11.0 };
     /// The narrowest a tab gets while there is room to spare: its glyph,
     /// with a little room each side.
     pub const MIN_TAB_W: f32 = 28.0;

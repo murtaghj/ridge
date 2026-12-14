@@ -19,6 +19,8 @@ unicode-width = "0.2"
 # Tab titles are cut between graphemes; already in the tree through cosmic-text.
 unicode-segmentation = "1.13"
 cosmic-text = "0.19"
+# Unicode emoji properties from the same font engine used by cosmic-text.
+swash = "0.2"
 libc = "0.2"
 env_logger = "0.11.12"
 log = "0.4.35"

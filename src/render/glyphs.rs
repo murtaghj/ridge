@@ -79,6 +79,7 @@ pub struct Upload {
 /// glyphs) and queues the pixels for the renderer to upload.
 pub struct GlyphCache {
     fonts: SharedFonts,
+    emoji_family: Option<&'static str>,
     rasteriser: SwashCache,
     mask_atlas: Atlas,
     colour_atlas: Atlas,
@@ -105,10 +106,30 @@ pub fn load_fonts() -> FontSystem {
     fonts
 }
 
+// DejaVu Sans covers some emoji in monochrome and comes before Noto
+// in the default Linux fallback order. Keep digits, plain symbols and
+// explicit text variants in the terminal font.
+fn emoji_presentation(key: &GlyphKey) -> bool {
+    use swash::text::Codepoint;
+    use unicode_width::UnicodeWidthChar;
+    key.ch.is_emoji() && match key.zerowidth.first() {
+        Some('\u{fe0e}') => false,
+        Some('\u{fe0f}') => true,
+        _ => key.ch.width() == Some(2),
+    }
+}
+
 impl GlyphCache {
     pub fn with_fonts(fonts: SharedFonts, font_size_pt: f32, scale: f32) -> GlyphCache {
+        let emoji_family = {
+            let fonts = fonts.lock().unwrap_or_else(|p| p.into_inner());
+            ["Apple Color Emoji", "Noto Color Emoji"].into_iter().find(|name| {
+                fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == name))
+            })
+        };
         let mut cache = GlyphCache {
             fonts,
+            emoji_family,
             rasteriser: SwashCache::new(),
             mask_atlas: Atlas::new(ATLAS_SIZE),
             colour_atlas: Atlas::new(ATLAS_SIZE),
@@ -271,8 +292,9 @@ impl GlyphCache {
     fn rasterise(&mut self, key: &GlyphKey) -> Rasterised {
         let px = self.px_size();
         let text: String = std::iter::once(key.ch).chain(key.zerowidth.iter().copied()).collect();
+        let family = self.emoji_family.filter(|_| emoji_presentation(key)).unwrap_or(FAMILY);
         let attrs = Attrs::new()
-            .family(Family::Name(FAMILY))
+            .family(Family::Name(family))
             .weight(if key.bold { Weight::BOLD } else { Weight::NORMAL })
             .style(if key.italic { Style::Italic } else { Style::Normal });
 
@@ -439,6 +461,20 @@ mod tests {
     fn shared() -> SharedFonts {
         static FONTS: OnceLock<SharedFonts> = OnceLock::new();
         FONTS.get_or_init(|| std::sync::Arc::new(Mutex::new(load_fonts()))).clone()
+    }
+
+    #[test]
+    fn only_emoji_presentation_prefers_the_colour_font() {
+        assert!(emoji_presentation(&key('😀')));
+        for plain in ['A', '7', '#', '漢', '❤'] {
+            assert!(!emoji_presentation(&key(plain)), "{plain}");
+        }
+        let mut heart = key('❤');
+        heart.zerowidth.push('\u{fe0f}');
+        assert!(emoji_presentation(&heart));
+        let mut text = key('😀');
+        text.zerowidth.push('\u{fe0e}');
+        assert!(!emoji_presentation(&text));
     }
 
     #[test]
