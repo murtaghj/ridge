@@ -1,0 +1,46 @@
+[package]
+name = "ridge"
+version = "0.1.0"
+description = "A terminal for running coding agents, with a shared inbox across tabs and windows"
+repository = "https://github.com/murtaghj/ridge"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[dependencies]
+# Claude Code hook reports are JSON, and so is its settings file (key order
+# kept, so installing the add-on doesn't reshuffle the user's file).
+serde_json = { version = "1", features = ["preserve_order"] }
+alacritty_terminal = "0.26"
+base64 = "0.22"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+unicode-width = "0.2"
+# Tab titles are cut between graphemes; already in the tree through cosmic-text.
+unicode-segmentation = "1.13"
+cosmic-text = "0.19"
+libc = "0.2"
+env_logger = "0.11.12"
+log = "0.4.35"
+# The PTY wrapper (src/agent/tap.rs) names polling's types; same version alacritty_terminal uses.
+polling = "3.12"
+pollster = "1.0.3"
+wgpu = "31"
+winit = "0.30"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# Writes PNG snapshots in examples/strip_snapshot.rs; already in the tree via image decoding.
+png = "0.18"
+
+# Moving the traffic lights into the tab strip. Same versions winit uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.2"
+# Completion-handler blocks for UNUserNotificationCenter.
+block2 = "0.5"
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSDockTile", "NSView", "NSWindow", "NSButton", "NSControl", "NSResponder"] }
+objc2-foundation = { version = "0.2.2", features = ["NSGeometry", "NSString", "NSValue"] }
+
+[target."cfg(unix)".dependencies]
+tempfile = "3"
+tungstenite = "0.30"

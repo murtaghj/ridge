@@ -1,0 +1,12 @@
+Ridge
+Copyright (c) 2026 The Ridge authors
+Licensed under either of MIT (LICENSE-MIT) or Apache-2.0 (LICENSE-APACHE), at your option.
+
+Third-party material:
+
+- JetBrains Mono (assets/fonts/JetBrainsMonoNL-*.ttf), Copyright 2020 The
+  JetBrains Mono Project Authors, SIL Open Font License 1.1 (assets/fonts/OFL.txt).
+
+src/procinfo.rs (macOS process_cwd) is adapted from Alacritty
+(https://github.com/alacritty/alacritty, alacritty/src/daemon.rs),
+Copyright 2020 The Alacritty Project, licensed under the Apache License 2.0.

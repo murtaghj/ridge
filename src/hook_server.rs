@@ -1,0 +1,345 @@
+//! The channel an agent's hooks reach Ridge by: a private Unix socket.
+//! Hooks run detached from the terminal, so they can't print a signal;
+//! `ridge hook` connects here instead. The message format is in
+//! `agent::hooks`.
+
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::agent::hooks;
+use crate::events::{EventProxy, PaneEvent};
+use crate::pane::PaneId;
+
+/// The most a hook report may be.
+pub const MAX_MESSAGE: u64 = 64 * 1024;
+
+/// What `ask` says when the reply was more than `MAX_MESSAGE`.
+pub const TOO_LONG: &str = "the answer was too long to deliver";
+
+/// How long either end waits on the other.
+const IO_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Listens until dropped, then removes its socket.
+pub struct HookServer {
+    path: PathBuf,
+    _launcher: Option<tempfile::TempDir>,
+}
+
+impl HookServer {
+    /// The filename tells pane clients which process must answer.
+    pub fn path_in(dir: &Path) -> PathBuf {
+        dir.join(format!("ridge-{}.sock", std::process::id()))
+    }
+
+    pub fn start_default(proxy: EventProxy) -> io::Result<HookServer> {
+        let home = std::env::home_dir().ok_or_else(|| io::Error::other("home directory missing"))?;
+        let dir = crate::agent::storage::socket_dir(&home)?;
+        let path = Self::path_in(&dir);
+        // Only reclaim a stale socket for our own PID under verified storage.
+        if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
+            std::fs::remove_file(&path)?;
+        }
+        Self::start(path, proxy)
+    }
+
+    /// Listen on an unused path and hand each report to its pane.
+    pub fn start(path: PathBuf, proxy: EventProxy) -> io::Result<HookServer> {
+        let listener = UnixListener::bind(&path)?;
+        // Only this user's programs may report.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::thread::Builder::new().name("hook server".into()).spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let mut message = String::new();
+                if (&stream).take(MAX_MESSAGE).read_to_string(&mut message).is_err() {
+                    continue;
+                }
+                if let Some((pane, report)) = crate::agent::codex::Report::decode(&message) {
+                    use crate::agent::codex::Event;
+                    let reply = matches!(report.event, Event::Permission { .. } | Event::Patch(_) | Event::Questions(_))
+                        .then(|| crate::events::Reply::new(stream));
+                    proxy.send_to(pane, PaneEvent::Codex(Box::new(report), reply));
+                    continue;
+                }
+                if let Some((pane, name)) = crate::agent::command::decode_name(&message) {
+                    proxy.send_to(pane, PaneEvent::Name(name));
+                    continue;
+                }
+                if let Some((pane, tab)) = crate::agent::command::decode_tab(&message) {
+                    proxy.send_to(pane, PaneEvent::OpenTab(tab));
+                    continue;
+                }
+                if let Some((pane, usage)) = crate::agent::usage::decode(&message) {
+                    proxy.send_to(pane, PaneEvent::HookUsage(usage));
+                    continue;
+                }
+                if let (Some((pane, always)), Some((_, session, hooks::HookSignal::Permission(text)))) =
+                    (hooks::decode_permission(&message), hooks::decode_report(&message))
+                {
+                    // Its hook stays connected, waiting for the answer.
+                    let reply = crate::events::Reply::new(stream);
+                    let detail = hooks::decode_tool(&message).map(|(_, tool)| tool);
+                    proxy.send_to(pane, PaneEvent::HookAsk { message: text, detail, always, choices: Vec::new(), session, keep: false, reply });
+                    continue;
+                }
+                if let Some((pane, tool)) = hooks::decode_tool(&message) {
+                    proxy.send_to(pane, PaneEvent::HookTool(tool));
+                }
+                if let (Some((pane, choices)), Some((_, session, hooks::HookSignal::Waiting(text)))) =
+                    (hooks::decode_question(&message), hooks::decode_report(&message))
+                {
+                    // Its hook stays connected, waiting for a choice.
+                    let reply = crate::events::Reply::new(stream);
+                    let keep = hooks::decode_keep(&message);
+                    proxy.send_to(pane, PaneEvent::HookAsk { message: text, detail: None, always: None, choices, session, keep, reply });
+                    continue;
+                }
+                match hooks::decode_report(&message) {
+                    Some((pane, session, signal)) => proxy.send_to(pane, PaneEvent::Hook(signal, session)),
+                    None => log::debug!("unreadable hook report dropped"),
+                }
+            }
+        })?;
+        Ok(HookServer { path, _launcher: None })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn enable_codex(&mut self) {
+        self._launcher = crate::agent::codex::launcher_dir();
+    }
+}
+
+impl Drop for HookServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+static ACTIVE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Make `path` the socket new panes are told about.
+pub fn announce(path: &Path) {
+    let _ = ACTIVE.set(path.to_path_buf());
+}
+
+/// The socket new panes are told about, if Ridge is listening.
+pub fn active() -> Option<&'static Path> {
+    ACTIVE.get().map(PathBuf::as_path)
+}
+
+fn socket_pid(path: &Path) -> Option<u32> {
+    path.file_name()?.to_str()?.strip_prefix("ridge-")?.strip_suffix(".sock")?.parse().ok()
+}
+
+/// The other Ridges running now: those with a socket in `dir` whose
+/// process is `alive` (a killed one leaves its socket behind).
+pub fn other_ridges(dir: &Path, me: u32, alive: impl Fn(u32) -> bool) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut others: Vec<u32> = entries
+        .filter_map(|entry| socket_pid(&entry.ok()?.path()))
+        .filter(|&pid| pid != me && alive(pid))
+        .collect();
+    others.sort_unstable();
+    others
+}
+
+/// Whether another Ridge is running for this user.
+pub fn another_ridge_is_running() -> bool {
+    // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
+    let alive = |pid: u32| i32::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0);
+    let others = |dir: &Path| !other_ridges(dir, std::process::id(), alive).is_empty();
+    // Older releases may still have windows open during an upgrade.
+    active().and_then(Path::parent).is_some_and(others) || others(&std::env::temp_dir())
+}
+
+/// All production endpoints carry the Ridge PID in the path inherited
+/// from the pane. Verify the connected peer before sending any data.
+pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
+    #[cfg(target_os = "macos")]
+    let expected = socket_pid(socket)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "missing Ridge process ID"))?;
+    let stream = UnixStream::connect(socket)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut pid: libc::pid_t = 0;
+        let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: the stream stays open, and pid and len are writable for
+        // the sizes supplied to getsockopt. A failed query denies the request.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID,
+                (&raw mut pid).cast(), &mut len,
+            )
+        };
+        if result != 0 || len as usize != size_of::<libc::pid_t>() || pid <= 0 || pid as u32 != expected {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "could not verify the Ridge process"));
+        }
+    }
+    Ok(stream)
+}
+
+/// Send one hook report (`ridge hook` does this). Quick to fail: a hook
+/// must never hold its agent up.
+pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
+    let mut stream = connect(socket)?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    stream.write_all(hooks::encode(pane, json).as_bytes())
+}
+
+/// Send a permission request and wait up to `wait` for Ridge's answer
+/// (`ridge hook` does this). `None`: no answer, the agent's own prompt
+/// stands. An answer over `MAX_MESSAGE` is an error, never an empty reply.
+pub fn ask(socket: &Path, pane: &str, json: &str, wait: Duration) -> io::Result<Option<String>> {
+    match ask_script(socket, pane, json, wait) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(None),
+        result => result,
+    }
+}
+
+/// A script has no fallback picker and needs to know when the wait expired.
+pub fn ask_script(socket: &Path, pane: &str, json: &str, wait: Duration) -> io::Result<Option<String>> {
+    let message = hooks::encode(pane, json);
+    if message.len() as u64 > MAX_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the request was too long to deliver"));
+    }
+    let mut stream = connect(socket)?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    stream.write_all(message.as_bytes())?;
+    // That's the whole request; now only the answer is to come.
+    stream.shutdown(std::net::Shutdown::Write)?;
+    stream.set_read_timeout(Some(wait))?;
+    let mut bytes = Vec::new();
+    // Never accept a partial reply when the read fails.
+    stream.take(MAX_MESSAGE + 1).read_to_end(&mut bytes).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for an answer"),
+        _ => e,
+    })?;
+    if bytes.len() as u64 > MAX_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, TOO_LONG));
+    }
+    let answer = std::str::from_utf8(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(Some(answer.trim().to_string()).filter(|a| !a.is_empty()))
+}
+
+/// How long a hook waits for an answer: a little under Claude Code's own
+/// limit for a hook (600 s).
+pub const ANSWER_WAIT: Duration = Duration::from_secs(570);
+
+/// The environment that lets a pane's programs report: the socket, the
+/// pane, and this binary.
+pub fn pane_env(socket: &Path, pane: PaneId) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("RIDGE_SOCKET".to_string(), socket.to_string_lossy().into_owned()),
+        ("RIDGE_PANE".to_string(), pane.0.to_string()),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        env.push(("RIDGE_BIN".to_string(), exe.to_string_lossy().into_owned()));
+    }
+    env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_a_hook_server_never_removes_an_unrelated_file() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let path = home.path().join("occupied.sock");
+        std::fs::write(&path, b"keep").unwrap();
+        let (proxy, _rx) = EventProxy::channel();
+        assert!(HookServer::start(path.clone(), proxy).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"keep");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_socket_without_an_expected_process_cannot_receive_requests() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let path = home.path().join("unidentified.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        assert_eq!(send(&path, "1", "{}").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn requests_only_go_to_the_expected_ridge_process() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let path = home.path().join(format!("ridge-{}.sock", std::process::id() + 1));
+        let listener = UnixListener::bind(&path).unwrap();
+        let err = send(&path, "1", "{}").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let err = ask_script(&path, "1", "{}", IO_TIMEOUT).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        listener.set_nonblocking(true).unwrap();
+        for _ in 0..2 {
+            let (mut peer, _) = listener.accept().unwrap();
+            assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+        }
+
+        let path = HookServer::path_in(home.path());
+        let (proxy, rx) = EventProxy::channel();
+        let server = HookServer::start(path, proxy).unwrap();
+        send(server.path(), "1", r#"{"hook_event_name":"Stop"}"#).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    }
+
+    /// A listener that reads the request, then sends `reply` and closes.
+    fn answer_with(reply: Vec<u8>) -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<()>) {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = HookServer::path_in(dir.path());
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            stream.read_to_string(&mut request).unwrap();
+            // The reader may stop early once it has seen too much.
+            let _ = stream.write_all(&reply);
+        });
+        (dir, path, server)
+    }
+
+    #[test]
+    fn an_invalid_utf8_reply_is_not_silently_rewritten() {
+        let (_dir, path, server) = answer_with(vec![b'x', 0xff]);
+        let got = ask(&path, "1", "{}", Duration::from_secs(2));
+        server.join().unwrap();
+        assert_eq!(got.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_long_answer_arrives_whole() {
+        for answer in ["x".repeat(53), "y".repeat(300), "z".repeat(4000), "é".repeat(300)] {
+            let word = hooks::answers_word(std::slice::from_ref(&answer));
+            let (_dir, path, server) = answer_with(format!("{word}\n").into_bytes());
+            let got = ask(&path, "1", "{}", Duration::from_secs(2)).unwrap().unwrap();
+            server.join().unwrap();
+            assert_eq!(hooks::answers_from_word(&got), Some(vec![answer]));
+        }
+    }
+
+    #[test]
+    fn an_answer_too_big_to_deliver_is_an_error_not_silence() {
+        let (_dir, path, server) = answer_with(vec![b'x'; MAX_MESSAGE as usize + 10]);
+        let err = ask(&path, "1", "{}", Duration::from_secs(2)).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(err.to_string(), TOO_LONG);
+    }
+
+    #[test]
+    fn a_reply_of_exactly_the_limit_still_arrives() {
+        let (_dir, path, server) = answer_with(vec![b'x'; MAX_MESSAGE as usize]);
+        let got = ask(&path, "1", "{}", Duration::from_secs(2)).unwrap().unwrap();
+        server.join().unwrap();
+        assert_eq!(got.len(), MAX_MESSAGE as usize);
+    }
+}

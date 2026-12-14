@@ -1,0 +1,550 @@
+//! Observe the app-server protocol without replacing Codex's native UI.
+//! Only correlate replies to requests made on this exact connection.
+use super::{Event, Report, protocol, requests::Request};
+use crate::agent::{usage::Usage, valid_session_id};
+use crate::hook_server::MAX_MESSAGE;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub(super) struct Router<'a> {
+    socket: PathBuf,
+    pane: &'a str,
+    thread: String,
+    turn: Option<String>,
+    opening: Option<Value>,
+    // Once a user request is forwarded, even a response we cannot
+    // decode must never cause the same prompt to be sent a second time.
+    submitted: bool,
+    ready: bool,
+    usage: Usage,
+    pending: Option<(Request, Option<UnixStream>)>,
+    queued: VecDeque<(Event, Request)>,
+    // Requests which must stay in the native picker, including subagents.
+    native: Vec<Value>,
+    serial: u64,
+    answered: VecDeque<Value>,
+    files: HashMap<String, String>,
+}
+
+impl<'a> Router<'a> {
+    pub fn new(socket: &Path, pane: &'a str) -> Self {
+        Self {
+            socket: socket.to_owned(),
+            pane,
+            thread: String::new(),
+            turn: None,
+            opening: None,
+            submitted: false,
+            ready: false,
+            usage: Usage::default(),
+            pending: None,
+            queued: VecDeque::new(),
+            native: Vec::new(),
+            serial: 0,
+            answered: VecDeque::new(),
+            files: HashMap::new(),
+        }
+    }
+
+    fn emit(&self, event: Event) -> Option<UnixStream> {
+        if self.thread.is_empty() && !matches!(event, Event::Ready | Event::Ended) {
+            return None;
+        }
+        let report = Report {
+            thread: self.thread.clone(),
+            event,
+        };
+        let msg = format!(
+            "{}\ncodex-v1 {}",
+            self.pane,
+            serde_json::to_string(&report).ok()?
+        );
+        if msg.len() as u64 > MAX_MESSAGE {
+            return None;
+        }
+        let mut c = crate::hook_server::connect(&self.socket).ok()?;
+        let time = Some(Duration::from_millis(500));
+        c.set_write_timeout(time).ok()?;
+        c.set_read_timeout(time).ok()?;
+        c.write_all(msg.as_bytes()).ok()?;
+        c.shutdown(Shutdown::Write).ok()?;
+        Some(c)
+    }
+    fn tell(&self, event: Event) {
+        self.emit(event);
+    }
+    pub fn ready(&mut self) {
+        self.ready = true;
+        self.tell(Event::Ready);
+    }
+
+    pub fn close(&mut self) {
+        self.reset_requests();
+        if self.ready || !self.thread.is_empty() {
+            self.tell(Event::Ended);
+        }
+        self.thread.clear();
+    }
+    pub fn thread(&self) -> &str {
+        &self.thread
+    }
+    pub fn opening_or_started(&self) -> bool {
+        self.submitted
+    }
+    pub fn reply_fd(&self) -> Option<(RawFd, u64)> {
+        self.pending
+            .as_ref()?
+            .1
+            .as_ref()
+            .map(|c| (c.as_raw_fd(), self.serial))
+    }
+
+    fn reset_requests(&mut self) {
+        self.pending = None;
+        self.queued.clear();
+        self.native.clear();
+        self.files.clear();
+    }
+
+    fn show_next(&mut self) {
+        while let Some((event, request)) = self.queued.pop_front() {
+            if let Some(conn) = self.emit(event) {
+                self.serial = self.serial.wrapping_add(1);
+                self.pending = Some((request, Some(conn)));
+                return;
+            }
+            self.tell(Event::Waiting(
+                "Review this request in the Codex tab".into(),
+            ));
+        }
+        if !self.native.is_empty() {
+            self.tell(Event::Waiting(
+                "Review this request in the Codex tab".into(),
+            ));
+        }
+    }
+
+    fn native_request(&mut self, id: &Value) {
+        if self.native.contains(id) {
+            return;
+        }
+        self.native.push(id.clone());
+        if self.pending.is_none() {
+            self.tell(Event::Waiting(
+                "Review this request in the Codex tab".into(),
+            ));
+        }
+    }
+
+    pub fn answer(&mut self) -> Option<(Value, Value)> {
+        let (request, c) = self.pending.as_mut()?;
+        let c = c.take()?;
+        let mut word = String::new();
+        c.take(MAX_MESSAGE + 1).read_to_string(&mut word).ok()?;
+        if word.len() as u64 > MAX_MESSAGE || !word.ends_with('\n') {
+            return None;
+        }
+        let result = request.response(&word)?;
+        self.answered.push_back(request.id.clone());
+        if self.answered.len() > 128 {
+            self.answered.pop_front();
+        }
+        let notice = json!({"method":"serverRequest/resolved","params":{"requestId":request.id,"threadId":request.thread}});
+        self.pending = None;
+        self.show_next();
+        Some((result, notice))
+    }
+
+    fn resolved(&mut self, id: &Value) {
+        let was_native = self.native.contains(id);
+        self.native.retain(|v| v != id);
+        if was_native && self.native.is_empty() && self.pending.is_none() {
+            self.tell(Event::Working);
+        }
+        self.queued.retain(|(_, r)| &r.id != id);
+        if self.pending.as_ref().is_some_and(|(r, _)| &r.id == id) {
+            self.pending = None;
+            if self.queued.is_empty() && self.native.is_empty() {
+                self.tell(Event::Working);
+            } else {
+                self.show_next();
+            }
+        }
+    }
+
+    /// False suppresses a second answer to a request Ridge already answered.
+    pub fn client(&mut self, text: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return true;
+        };
+        let id = &v["id"];
+        match v["method"].as_str() {
+            Some("thread/start" | "thread/resume" | "thread/fork") if !id.is_null() => {
+                if v["params"]["ephemeral"] == true
+                    || v["params"]["threadSource"]
+                        .as_str()
+                        .is_some_and(|source| source != "user")
+                {
+                    return true;
+                }
+                self.submitted = true;
+                self.opening = Some(id.clone())
+            }
+            Some("turn/start") => self.submitted = true,
+            None if !id.is_null() => {
+                if self.answered.contains(id) {
+                    return false;
+                }
+                self.resolved(id);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn opened(&mut self, result: &Value) {
+        let thread = &result["thread"];
+        let Some(id) = thread["id"].as_str().filter(|s| valid_session_id(s)) else {
+            return;
+        };
+        if thread["ephemeral"] == true || !thread["parentThreadId"].is_null() {
+            return;
+        }
+        self.thread = id.to_string();
+        self.turn = None;
+        self.reset_requests();
+        self.usage.total_tokens = None;
+        self.usage.context_pct = None;
+        self.usage.model = result["model"]
+            .as_str()
+            .or(thread["model"].as_str())
+            .map(str::to_owned);
+        let cwd = thread["cwd"]
+            .as_str()
+            .or(result["cwd"].as_str())
+            .map(str::to_owned);
+        self.tell(Event::Started { cwd });
+        if let Some(title) = thread["name"].as_str() {
+            self.tell(Event::Title(Some(title.into())));
+        }
+        self.flush_limits();
+        if thread["status"]["type"] == "active" {
+            self.tell(Event::Working);
+        }
+    }
+
+    // A token count from this pane must never overwrite a newer
+    // account reading from another. Keep pre-open limits only until
+    // the TUI selects a thread to deliver them on.
+    fn flush_limits(&mut self) {
+        if !self.thread.is_empty() && crate::agent::usage::has_limits(&self.usage) {
+            self.tell(Event::Usage(self.usage.clone()));
+            self.usage.five_hour = None;
+            self.usage.seven_day = None;
+        }
+    }
+
+    fn account(&mut self, report: &Value) {
+        let data = report["rateLimitsByLimitId"]
+            .get("codex")
+            .unwrap_or(&report["rateLimits"]);
+        if protocol::limits(&mut self.usage, data) {
+            self.flush_limits();
+        }
+    }
+
+    pub fn server(&mut self, text: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let id = &v["id"];
+        let Some(method) = v["method"].as_str() else {
+            if self.opening.as_ref() == Some(id) {
+                self.opening = None;
+                self.opened(&v["result"]);
+            }
+            self.account(&v["result"]);
+            return;
+        };
+        let p = &v["params"];
+        if method == "account/rateLimits/updated" {
+            self.account(p);
+            return;
+        }
+        // Background title generators and subagents emit thread/started too.
+        // Only the response to the TUI's own start/resume/fork selects a thread.
+        if self.thread.is_empty() {
+            return;
+        }
+        if method == "serverRequest/resolved" && self.native.contains(&p["requestId"]) {
+            self.resolved(&p["requestId"]);
+            return;
+        }
+        let input = !id.is_null()
+            && (method.ends_with("/requestApproval")
+                || method.ends_with("/requestUserInput")
+                || method == "mcpServer/elicitation/request");
+        if p["threadId"] != self.thread {
+            if input {
+                self.native_request(id);
+            }
+            return;
+        }
+        if let (Some(current), Some(turn)) = (&self.turn, p["turnId"].as_str())
+            && current != turn
+        {
+            return;
+        }
+        let event = match method {
+            "thread/name/updated" => Event::Title(p["threadName"].as_str().map(str::to_owned)),
+            "turn/started" => {
+                self.reset_requests();
+                self.turn = p["turn"]["id"].as_str().map(str::to_owned);
+                Event::Working
+            }
+            "turn/completed" => {
+                if self.turn.as_ref().is_some_and(|t| p["turn"]["id"] != *t) {
+                    return;
+                }
+                self.turn = None;
+                self.reset_requests();
+                match p["turn"]["status"].as_str() {
+                    Some("failed") => Event::Failed(crate::agent::hooks::cleaned(
+                        p["turn"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex turn failed"),
+                        220,
+                    )),
+                    Some("interrupted" | "cancelled" | "canceled") => Event::Idle,
+                    Some("completed") => Event::Finished,
+                    _ => Event::Waiting("Check the turn result in Codex".into()),
+                }
+            }
+            "thread/status/changed" => match p["status"]["type"].as_str() {
+                Some("active") if self.pending.is_none() && self.native.is_empty() => {
+                    if p["status"]["activeFlags"].as_array().is_some_and(|flags| {
+                        flags
+                            .iter()
+                            .any(|f| f == "waitingOnApproval" || f == "waitingOnUserInput")
+                    }) {
+                        Event::Waiting("Codex needs an answer in the tab".into())
+                    } else {
+                        Event::Working
+                    }
+                }
+                Some("systemError") => {
+                    self.reset_requests();
+                    Event::Failed("Codex stopped with an error".into())
+                }
+                _ => return,
+            },
+            "thread/tokenUsage/updated" => {
+                protocol::tokens(&mut self.usage, &p["tokenUsage"]);
+                Event::Usage(self.usage.clone())
+            }
+            "serverRequest/resolved" => {
+                self.resolved(&p["requestId"]);
+                return;
+            }
+            "item/started" => {
+                let item = &p["item"];
+                if item["type"] == "fileChange"
+                    && let (Some(key), Some(changes)) =
+                        (item["id"].as_str(), item["changes"].as_array())
+                    && let Some(paths) = super::requests::file_changes(changes)
+                {
+                    self.files.insert(key.into(), paths);
+                }
+                return;
+            }
+            "item/completed" => {
+                if let Some(key) = p["item"]["id"].as_str() {
+                    self.files.remove(key);
+                    self.queued.retain(|(_, r)| r.item != key);
+                    if let Some((r, _)) = self.pending.as_ref().filter(|(r, _)| r.item == key) {
+                        self.resolved(&r.id.clone());
+                    }
+                }
+                return;
+            }
+            "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/tool/requestUserInput"
+            | "item/permissions/requestApproval"
+            | "mcpServer/elicitation/request" => {
+                if self.pending.as_ref().is_some_and(|(r, _)| r.id == *id)
+                    || self.queued.iter().any(|(_, r)| r.id == *id)
+                {
+                    return;
+                }
+                self.answered.retain(|old| old != id);
+                let files = p["itemId"]
+                    .as_str()
+                    .and_then(|k| self.files.get(k))
+                    .map(String::as_str);
+                if self.queued.len() < 32
+                    && let Some(entry) = Request::parse(method, id, p, files)
+                {
+                    self.queued.push_back(entry);
+                    if self.pending.is_none() {
+                        self.show_next();
+                    }
+                    return;
+                }
+                self.native_request(id);
+                return;
+            }
+            _ if input => {
+                self.native_request(id);
+                return;
+            }
+            _ => return,
+        };
+        self.tell(event);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    fn setup(dir: &std::path::Path) -> (Router<'_>, UnixListener) {
+        let path = crate::hook_server::HookServer::path_in(dir);
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut r = Router::new(&path, "42");
+        r.client(r#"{"method":"thread/start","id":1}"#);
+        r.server(r#"{"id":1,"result":{"thread":{"id":"first","cwd":"/tmp"}}}"#);
+        (r, listener)
+    }
+    fn read(l: &UnixListener) -> (String, std::os::unix::net::UnixStream) {
+        let (mut c, _) = l.accept().unwrap();
+        let mut text = String::new();
+        c.read_to_string(&mut text).unwrap();
+        (text, c)
+    }
+    #[test]
+    fn an_unrecognized_open_reply_must_not_replay_the_prompt() {
+        let mut r = Router::new(Path::new("unused"), "1");
+        assert!(!r.opening_or_started());
+        r.client(r#"{"method":"thread/start","id":5}"#);
+        r.server(r#"{"id":5,"result":{"unexpected":true}}"#);
+        assert!(r.opening_or_started());
+    }
+
+    #[test]
+    fn a_cancelled_turn_drops_the_reply_and_old_turn_events_cannot_complete_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, l) = setup(dir.path());
+        l.set_nonblocking(true).unwrap();
+        read(&l);
+        r.server(r#"{"method":"turn/started","params":{"threadId":"first","turn":{"id":"one"}}}"#);
+        assert!(read(&l).0.contains("Working"));
+        r.server(r#"{"id":4,"method":"item/tool/requestUserInput","params":{"threadId":"first","turnId":"one","itemId":"q","questions":[{"id":"a","question":"Where?"}]}}"#);
+        let (_, mut c) = read(&l);
+        r.server(r#"{"method":"turn/completed","params":{"threadId":"first","turn":{"id":"one","status":"interrupted"}}}"#);
+        assert!(read(&l).0.contains("Idle"));
+        assert!(c.write_all(b"answers []\n").is_err());
+        r.server(r#"{"method":"turn/started","params":{"threadId":"first","turn":{"id":"two"}}}"#);
+        assert!(read(&l).0.contains("Working"));
+        r.server(r#"{"method":"turn/completed","params":{"threadId":"first","turn":{"id":"one","status":"completed"}}}"#);
+        assert!(l.accept().is_err());
+        r.server(r#"{"method":"turn/completed","params":{"threadId":"first","turn":{"id":"two","status":"failed","error":{"message":"test error"}}}}"#);
+        assert!(read(&l).0.contains("test error"));
+    }
+
+    #[test]
+    fn only_new_meter_reports_can_change_the_shared_codex_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, l) = setup(dir.path());
+        l.set_nonblocking(true).unwrap();
+        read(&l);
+        r.server(r#"{"id":45,"result":{"rateLimitsByLimitId":{"codex":{"primary":{"windowDurationMins":300,"usedPercent":45}}}}}"#);
+        let (_, report) = Report::decode(&read(&l).0).unwrap();
+        assert!(matches!(report.event,Event::Usage(u) if u.five_hour.unwrap().used_pct==45));
+        r.server(r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"first","tokenUsage":{"total":{"totalTokens":20}}}}"#);
+        let (_, report) = Report::decode(&read(&l).0).unwrap();
+        assert!(
+            matches!(report.event, Event::Usage(u) if u.five_hour.is_none() && u.total_tokens==Some(20))
+        );
+    }
+
+    #[test]
+    fn foreign_approvals_notify_without_taking_over_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, l) = setup(dir.path());
+        l.set_nonblocking(true).unwrap();
+        read(&l);
+        r.server(r#"{"id":9,"method":"item/commandExecution/requestApproval","params":{"threadId":"other","command":"echo","itemId":"tool","cwd":"/tmp"}}"#);
+        let notice = read(&l).0;
+        assert!(notice.contains("Waiting") && notice.contains("first"));
+        assert!(r.reply_fd().is_none());
+        r.client(r#"{"id":9,"result":{"decision":"decline"}}"#);
+        assert!(read(&l).0.contains("Working"));
+        r.server(r#"{"method":"turn/completed","params":{"threadId":"first","turn":{"status":"cancelled"}}}"#);
+        assert!(read(&l).0.contains("Idle"));
+    }
+
+    #[test]
+    fn simultaneous_requests_wait_their_turn_and_native_answers_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, l) = setup(dir.path());
+        l.set_nonblocking(true).unwrap();
+        read(&l);
+        for i in 1..=3 {
+            let p = json!({"threadId":"first","itemId":format!("item{i}"),"command":format!("test {i}"),"cwd":"/tmp"});
+            r.server(
+                &json!({"method":"item/commandExecution/requestApproval","id":i,"params":p})
+                    .to_string(),
+            );
+        }
+        let (first, reply) = read(&l);
+        assert!(first.contains("test 1"));
+        assert!(l.accept().is_err());
+        assert!(r.client(r#"{"id":2,"result":{"decision":"accept"}}"#));
+        assert!(r.client(r#"{"id":1,"result":{"decision":"decline"}}"#));
+        drop(reply);
+        let (third, mut c) = read(&l);
+        assert!(
+            third.contains("test 3"),
+            "second already answered in tab: {third}"
+        );
+        c.write_all(b"deny\n").unwrap();
+        drop(c);
+        assert_eq!(
+            r.answer().unwrap().0,
+            json!({"id":3,"result":{"decision":"decline"}})
+        );
+    }
+
+    #[test]
+    fn tracks_selected_thread_only_and_answers_one_request_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, l) = setup(dir.path());
+        l.set_nonblocking(true).unwrap();
+        assert!(read(&l).0.contains("first"));
+        r.client(r#"{"id":"title","method":"thread/start","params":{"ephemeral":true,"threadSource":"thread_title"}}"#);
+        r.server(r#"{"id":"title","result":{"thread":{"id":"background","ephemeral":true}}}"#);
+        r.server(r#"{"method":"thread/started","params":{"thread":{"id":"background"}}}"#);
+        r.server(r#"{"method":"turn/completed","params":{"threadId":"background","turn":{"status":"completed"}}}"#);
+        assert!(l.accept().is_err());
+        let approval = json!({"method":"item/commandExecution/requestApproval","id":"17","params":{"threadId":"first","itemId":"tool","turnId":"turn","sandboxPermissions":"use_default","command":"cargo test","cwd":"/tmp","availableDecisions":["accept","decline"]}});
+        r.server(&approval.to_string());
+        let (report, mut conn) = read(&l);
+        assert!(report.contains("cargo test"));
+        conn.write_all(b"allow\n").unwrap();
+        drop(conn);
+        let (answer, resolved) = r.answer().unwrap();
+        assert_eq!(answer, json!({"id":"17","result":{"decision":"accept"}}));
+        assert_eq!(resolved["params"]["requestId"], "17");
+        assert!(!r.client(r#"{"id":"17","result":{"decision":"decline"}}"#));
+        assert!(r.client(r#"{"id":17,"result":{}}"#));
+        assert!(r.answer().is_none());
+    }
+}

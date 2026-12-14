@@ -1,0 +1,462 @@
+# Ridge
+
+A terminal for running coding agents. Start Claude Code and Codex in separate
+tabs, then open **Needs You** to see which sessions are waiting, which have
+finished and which need another look. Answer a question there or jump to
+the terminal to review a command.
+
+![Ridge showing Codex and Claude Code requests side by side, a finished task and a working session](docs/screenshots/needs-you.png)
+
+*Example sessions in Needs You. The commands, projects and usage figures are simulated.*
+
+## Build and run
+
+Ridge is in beta. macOS is the primary platform. Linux support is experimental.
+You need [stable Rust](https://rustup.rs/) and Git. The agents are optional.
+Install and sign in to each agent CLI separately if you want to use it.
+
+```sh
+git clone https://github.com/murtaghj/ridge.git
+cd ridge
+```
+
+### macOS
+
+Install the Xcode Command Line Tools if needed. To build the app with
+notification support and open it, run
+
+```sh
+scripts/bundle-macos.sh
+open target/Ridge.app
+```
+
+For a terminal-only development build, run `cargo run --locked --release`.
+The bundle script signs the app locally.
+
+### Fedora Linux
+
+```sh
+sudo dnf install gcc wayland-devel libxkbcommon-devel fontconfig-devel
+cargo run --locked --release
+```
+
+Ridge runs on Wayland and X11 and needs a GPU driver with Vulkan or OpenGL.
+
+## Try it with two agents
+
+1. On macOS, choose **Shell → New Claude Code Tab** and **Shell → New Codex Tab**.
+   To answer supported Claude requests in Ridge, accept the optional add-on
+   prompt or [install it from a Ridge tab](#claude-code-add-on).
+2. Give each agent a task. Press **Cmd+Shift+A** to open Needs You across
+   windows. Select **Since last look** to catch up on changes.
+3. Press **Enter** to open the selected session or **Esc** to get back to work.
+   **Cmd+Shift+P** searches tabs and shows recently used sessions.
+
+A **Standalone** Codex tab needs answers in Codex. See [Codex](#codex) for
+supported versions and how to connect. See [Shortcuts](#shortcuts) for Linux keys.
+
+## Shortcuts
+
+| Action | macOS | Linux |
+|---|---|---|
+| New tab (in the current folder) | Cmd+T | Ctrl+Shift+T |
+| Reopen the last closed tab (a new shell in its folder) | Cmd+Shift+T | not yet |
+| Reopen an earlier run's windows and tabs | Cmd+Shift+R | not yet |
+| Find in the tab's text | Cmd+F | Ctrl+Shift+F |
+| Next match (older) / previous | Cmd+G / Cmd+Shift+G | Ctrl+Shift+G |
+| Close tab | Cmd+W | Ctrl+Shift+W |
+| New window | Cmd+N | Ctrl+Shift+N |
+| Search open tabs | Cmd+Shift+P | Ctrl+Shift+P |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Tab 1–8, last tab | Cmd+1…8, Cmd+9 | Ctrl+Shift+1…8, Ctrl+Shift+9 |
+| Copy / paste | Cmd+C / Cmd+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| Font bigger / smaller / reset | Cmd+= / Cmd+- / Cmd+0 | Ctrl+Shift+= / - / 0 |
+| Needs-you list | Cmd+Shift+A | Ctrl+Shift+A |
+| Jump to the agent waiting longest | Cmd+J | Ctrl+Shift+J |
+
+With the mouse: click a tab to switch, middle-click or × to close, drag to
+reorder, drag out of the strip to tear a tab off into its own window, and
+drop it on another window's strip to move it there. Escape cancels a drag.
+Closing a tab or window that is running something other than the shell
+asks first.
+
+### Finding a tab
+
+Click the down arrow just left of Keep Awake or press **Cmd+Shift+P**
+(**Ctrl+Shift+P** on Linux) to search every tab in this window, including
+folded team members. The arrow stays visible even with one tab open.
+
+Type part of a tab name, agent or folder. Combine words like `codex api`
+to narrow the list. Click a result or use ↑ and ↓ and press Enter.
+Escape closes the list without switching tabs.
+
+Click **Recent** or press **Tab** to see up to eight open tabs you used
+most recently, newest first. Visiting a tab, typing, clicking or scrolling
+in it, and answering it in Needs You all count. Background output does
+not change the order. Both filters show how long ago you last used each
+tab. Tabs you haven't visited have no time label. Ridge keeps this history
+only while running.
+
+With the search field empty, **Recent** highlights the last other tab
+you used. Press **Enter** to jump back. Press **Tab** again to return
+to **All** without losing your query.
+
+## Agents
+
+Ridge knows an agent by the program's name (`claude`, `codex`, `opencode`,
+`gemini`, `aider`, `amp`, `cursor-agent`, `goose`, `crush`). Its tab shows
+the agent's icon with a blue ring spinning around it while it works.
+When a turn finishes, the tab glows green for three seconds. A green dot
+stays beside the icon. Amber means the agent needs input and red means
+it failed. Those tabs keep their glow and dot until the status changes.
+Idle tabs show the icon alone.
+
+The pill at the right of the tab strip has two controls.
+
+- **Keep Awake** shows a blue cup while Ridge keeps your Mac awake during
+  agent work and for two minutes afterwards. Click the cup to pin it on.
+  The background turns blue. Click again to return to automatic mode.
+- **Needs You** counts requests for input and failures across all windows.
+  Finished turns appear in the panel without adding to the count. Click
+  the inbox or the number to open the panel, even when the count is zero.
+
+On macOS, **Shell → New Claude Code Tab** and **Shell → New Codex Tab**
+start an agent in the active folder. Each CLI must be on the shell's PATH.
+On macOS, Ridge can follow Claude Code and standalone Codex through
+their terminal status reports (OSC 7501). When a recognized agent
+reports that it needs input, open its card to answer in the tab.
+The optional Claude hooks and Codex connection take priority and let
+you answer directly in Needs You. When neither source is available,
+Ridge estimates activity from output and watches for a terminal bell
+or a desktop notification (OSC 9, 99 or 777).
+
+### Needs You
+
+Click the count in the tab strip to pull down a full-width view of all
+windows. On wide screens, cards sit side by side. Left and Right move
+within a pair. Up and Down visit every card in reading order. Enter opens
+the selected session. Escape returns to the terminal.
+
+Choose **Since last look** or press Tab to see only new or changed
+cards across all windows. The count compares each card with the last
+time it was visible in Needs You. Scrolling past a card's edge leaves
+it unseen. The comparison stays fixed while you read. Each visit starts
+on **All** so outstanding requests are still easy to find. Restarting
+Ridge clears this history.
+
+New requests, selection changes and the Review screen have a half-second
+pause from the first visible frame before you can answer. You can still
+navigate and type during the pause. Commands too large to review in full
+open in their own tab for approval.
+
+### Codex
+
+Run `ridge codex` in a Ridge tab or use **Shell → New Codex Tab**. Both routes
+keep the Codex terminal UI. Ridge also puts a temporary `codex` launcher
+on new tabs' PATH when it finds Codex. On macOS, the launcher and its
+temporary `.zshenv` live in a private folder under
+`~/Library/Application Support/Ridge`. Ridge checks them before starting
+each pane and skips the launcher if the files have changed. In zsh, Ridge
+runs your startup files and puts the launcher first at the initial prompt.
+Hover over a Codex tab or open tab search to see its connection state.
+**Connected** means Ridge has reached the local Codex server. If the
+shell bypasses the launcher or the server is unavailable, the icon
+turns amber and the active tab says **Standalone** when space permits.
+Standalone sessions can still show activity. Answer prompts in Codex.
+Use **Shell → New Codex Tab** or `ridge codex` to start through Ridge,
+even after Bash, Fish or a shell plugin changes PATH.
+
+- **Needs You** shows the command, directory and reason when available.
+  Commands with elevated or unspecified sandbox access show an amber
+  warning. Use **Review in tab** to approve them in Codex. Codex 0.177.3
+  normally omits the access level. File changes also require review in
+  Codex so you can read the diff. **Deny** declines the request, or
+  cancels the turn when the card says so.
+- Only a command explicitly marked for default permissions can offer
+  **Allow once**. If Codex also offers a prefix, **For 1 hour** covers
+  that exact command in that directory, conversation and tab. **Always
+  allow** sends the displayed prefix to Codex for its own saved rule.
+  A suggested prefix alone never authorizes a command.
+- Choose a numbered answer or type your own when Codex offers **Other**. Several questions arrive
+  one at a time. Answer in the list or the Codex tab. The first response
+  wins. Secret questions, extra permissions, network access and requests
+  that cannot be displayed faithfully stay in the Codex tab.
+- Each session can show the latest context usage and cumulative tokens.
+  When Codex reports five-hour or weekly limits, those appear separately
+  from Claude's. Ridge does not estimate a dollar amount from tokens.
+
+The integration uses a private Unix socket and the installed CLI's local
+app server. Ridge enables the relay for verified Codex CLI builds
+0.176.0 and 0.177.3. It checks Unix socket support and validates the
+server’s initialization reply before opening a conversation. A different
+version or an incompatible startup reply produces a warning and opens
+standalone Codex. Your original arguments are preserved.
+It leaves your existing shell startup files and Codex configuration alone.
+A temporary Ridge skill makes the commands below discoverable to that
+server. Set `RIDGE_CODEX_SKILL=0` to skip the skill.
+
+Use `RIDGE_CODEX=0 codex` for the standalone CLI. Noninteractive commands,
+login, custom remotes, profiles, resume with explicit permission flags
+and unsupported options pass through to the original CLI. Standalone
+sessions can report status without providing approval controls. If the
+connection fails during setup, Ridge restores the terminal and warns
+before starting standalone Codex. If a conversation may already be
+underway, Ridge avoids replaying the prompt and prints a resume command
+when it knows the conversation ID. After exiting,
+use `ridge codex resume <id>` or the standalone command Ridge prints. The temporary remote
+address printed by Codex expires when the UI disconnects.
+
+To try the features without a real agent:
+
+```sh
+SHELL=$PWD/scripts/demo-agents.sh ./target/release/ridge
+```
+
+### Answering from the list
+
+With the Claude add-on, you can approve simple Bash and PowerShell
+commands and single-file reads in Needs You. The row shows the full
+command or path (`Bash: npm test -- auth`) and has buttons:
+
+- **Allow** (`a`): yes, this once.
+- **For 1 hour** (`h`): yes, and yes to the same again in this tab for
+  the next hour, without asking. It covers exactly what **Always allow**
+  would, ends when the hour is up or the tab closes, and writes nothing
+  to Claude's settings. The tab's row says what it is allowed and for
+  how much longer.
+- **Always allow** (`s`): yes, and stop asking for what Claude itself
+  suggested, shown on the row (`Always: Bash(npm test *)`). Offered only
+  when the request suggests a rule or a folder; never a change of mode.
+- **Deny** (`d`): no; Claude is told you denied it and carries on.
+
+For edits, writes, MCP tools and requests with extra execution options
+such as running outside the sandbox, choose **Review in tab** to see
+the full request in Claude. Multiline commands, hidden formatting
+characters and requests too long to display also need review there.
+You can still deny them from Needs You. Ridge only offers longer grants
+when it can show their full scope.
+
+The answer goes to that tab without you leaving the one you're in, through
+Claude Code's own `PermissionRequest` hook, not typed keys. Claude's prompt
+stays in the tab too: answer in either place. If you installed the add-on
+before this existed, run `ridge claude install` again to add the hook.
+Other kinds of ask, and other agents, still need a visit.
+
+### Questions from Claude
+
+When Claude asks a multiple-choice question in a tab you aren't looking
+at, the needs-you list shows the question with its options as buttons.
+Click a button or press its number with the row selected.
+
+- Long choices marked **Review** open in full first. Scroll, use the
+  arrows or press Page Up and Page Down. **Choose** or Enter confirms.
+  **Back** or Esc returns to the list without sending anything.
+- "Other…" lets you type your own answer right there: Enter sends it,
+  Esc goes back to the options. Where several options can be ticked,
+  what you type is added to the ticked ones.
+- Switching to the tab, or clicking or typing in it, hands the question
+  back to Claude's own picker as soon as its tab is in view.
+- Several questions at once are asked one after the other ("1 of 2: …");
+  nothing is sent to Claude until the last has its answer.
+- Where several options can be ticked, clicking ticks and unticks them
+  and "Done" gives the answer.
+- A question with more than four options is answered in the tab.
+
+### The `ridge` command
+
+Anything running in a Ridge tab (a script, a build, any agent) can tell
+Ridge what it is doing. `ridge` is on the PATH inside every tab.
+
+| Command | What happens |
+|---|---|
+| `ridge notify "Deploy finished"` | A notification; the tab is marked as needing you, with that text in the needs-you list |
+| `ridge status working` | The tab shows the spinner |
+| `ridge status done` | The tab goes green |
+| `ridge status failed "tests broke"` | The tab goes red, with the reason |
+| `ridge status clear` | A plain tab again |
+| `ridge ask "Ship it?" "Yes" "Not yet"` | The question, with buttons, in the needs-you list; prints the answer |
+| `ridge tab name "API agent"` | Names the tab it runs in; with no name, the tab goes back to its own. `ridge tab new --name "…"` names a new one |
+| `ridge tab new --dir ~/app -- npm run dev` | Asks you to run the command in a new tab in that folder. You must click **Run** to start it outside the agent sandbox. |
+| `ridge tab new --team -- claude "Write the tests"` | The same, joined to the team of the tab that opened it |
+
+```sh
+ridge status working
+if make release; then ridge status done; else ridge status failed "make release failed"; fi
+```
+
+`ridge ask` takes two to four options, waits up to about ten minutes and
+prints the option picked (or what you typed under "Other…"). It exits
+non-zero if there was no answer. Outside Ridge every command prints an
+error and exits non-zero. A "working" status with no output for two
+minutes goes quiet by itself.
+
+### Teams
+
+An agent that opens tabs with `--team` leads a team, and Ridge keeps the
+team together:
+
+- Its tabs sit right after the lead's inside one outlined band, underlined
+  in the colour of what the team most needs (amber: someone needs you).
+- The lead's tab carries a chip: `1 of 3` when one of three needs you,
+  otherwise the number of members. Click it to fold the team into the
+  lead's tab, which then shows a dot per member; click again to unfold.
+  Going to a folded-away member unfolds its team.
+- Point at a folded team's dots for the list of members and their states;
+  click one to go there.
+- Right-click a tab for Go to lead, Leave team, Fold team and Close.
+- Closing a lead asks: "Close all" or "Lead only" (its members carry on
+  as ordinary tabs).
+- The needs-you list keeps a team's rows together under its lead's title.
+
+A team has one lead: a tab a member opens with `--team` joins the same
+team. Teams are not yet saved across a restart, and dragging a lead does
+not bring its members along.
+
+Claude Code learns these from a skill (`~/.claude/skills/ridge/`) that
+the add-on installs and `ridge claude uninstall` removes. A skill of the
+same name that you wrote yourself is left alone.
+
+### Dropping files
+
+Drag a file or folder from Finder onto a Ridge window and its full path
+is typed at the cursor of the tab in view, followed by a space. Paths
+with spaces or other characters a shell would act on are quoted. Nothing
+is run: it is typed as a paste, for you (or the agent) to use.
+
+### Find
+
+Cmd+F opens a find bar at the top right. Type, and every match in the
+tab is highlighted, scrollback included, with the newest one current and
+a count beside the query ("3 of 12"). Enter (or Cmd+G) steps to the
+match before, Shift+Enter (Cmd+Shift+G) to the one after, going round at
+the ends; the view scrolls to it. Lowercase matches any case; a capital
+letter asks for exactly that case. Cmd+V pastes into the bar. Esc closes
+it. The search is plain text, of up to the newest 1000 matches, and
+follows new output as it arrives.
+
+### Links and paths
+
+Hold Cmd (Ctrl on Linux) and point at a web address or a file path in the
+terminal: it is underlined, and a click opens it with the system's default
+for it (your browser, your editor, Finder for a folder).
+
+- Paths can be absolute, `~/…`, or relative to the tab's folder, with or
+  without a trailing `:line:column` (as compilers print them). Only paths
+  that exist become links, so ordinary words don't.
+- Links a program marks itself (OSC 8) work too.
+- Only `http`, `https` and `file` addresses are opened.
+
+### Usage
+
+With the add-on, Claude Code tells Ridge what each session has used:
+
+- **Context**: a thin bar along the bottom of an agent's tab shows how full
+  its context window is, turning amber from 80%. The needs-you list says
+  the number (`ctx 42%`).
+- **Plan limits** (subscriptions): the list ends with a "Claude plan"
+  section, a meter each for the 5-hour and weekly limits with the
+  percentage and when it resets. It stays in view however long the list.
+- **Spend** (enterprise, API keys, where there are no limits): each agent's
+  row shows its dollars, and the section adds up the open sessions.
+
+It comes from Claude Code's status line report. The add-on puts a small
+step in front of your status line command, which still runs and shows as
+before; uninstalling puts the command back exactly.
+
+### Claude Code add-on
+
+Claude Code can report activity without the add-on. Install it to see
+request details, answer supported prompts in Needs You and track usage.
+
+The first time Ridge sees `claude` running it offers to install the add-on.
+From a shell:
+
+    ridge claude install     # add Ridge's hooks to ~/.claude/settings.json
+    ridge claude status
+    ridge claude uninstall   # remove them; everything else is untouched
+
+On macOS, Ridge keeps the hook socket in a private folder under
+`~/Library/Application Support/Ridge` (or `~/.ridge-run` for long home paths).
+The hook checks that it reached the Ridge process that opened the tab.
+If the check fails, you can still answer in Claude.
+
+Installing adds one hook per event (`UserPromptSubmit`, `PreToolUse`,
+`PostToolUse`, `PermissionRequest`, `Notification`, `Stop`, `StopFailure`, `SessionEnd`), each running
+`[ -z "$RIDGE_SOCKET" ] || [ ! -x "$RIDGE_BIN" ] || "$RIDGE_BIN" hook || true`:
+nothing outside Ridge, and never an error in Claude. Your
+settings as they were are kept in `settings.json.ridge-backup`. It takes
+effect the next time Claude Code starts. To be offered it again after "Not
+now", delete `~/.config/ridge/claude-addon-declined`.
+
+### Reopening where you left off
+
+Ridge keeps a snapshot of what is open (`~/.config/ridge/sessions.json`):
+every window, its tabs in order, each tab's folder, and what was running in
+it. Bring it back whenever you want with **Cmd+Shift+R** (Shell > Reopen
+Earlier Windows…). Ridge only offers by itself when the last run did not
+quit cleanly: it crashed, was killed, or the computer went down under it.
+Reopening brings it all back:
+
+- **Claude** tabs resume their own conversation (`claude --resume <id>` with
+  the add-on, `claude --continue` without). **Codex** tabs reopen the saved
+  thread with `codex resume <id>`. Snapshots without an ID open the picker,
+  so two tabs in the same folder cannot silently restore the same thread.
+- **Other tabs** reopen in their folder with their earlier text shown dimmed
+  above the new prompt (the last 2000 lines, kept privately in
+  `~/.config/ridge/scrollback/`). If a program was running (`npm run dev`,
+  `ssh host`), its command is typed at the prompt but not run: press Enter
+  if you want it again.
+- opencode and Gemini tabs get their resume command typed but not run.
+
+Windows go back where they were, unless that display is gone. Only the
+card's buttons answer it. "Not now" loses nothing: the last five runs are
+kept (`~/.config/ridge/history.json`), and Cmd+Shift+R lists them, newest
+first: each run with its date and, under it, every tab it had (what it
+was, its folder, and what an agent said it was doing). Choose a run to
+reopen all of it, or a single tab to reopen just that one in the current
+window: click, or arrow keys and Enter. Esc closes the list. Plain tabs come back with their
+earlier text only after a crash; reopened on demand, they come back in
+their folder without it.
+
+If a session or history file is damaged, Ridge saves the original in a
+`recovery-…` folder under `~/.config/ridge/`. A damaged session's folder
+also holds the previous scrollback. Try **Cmd+Shift+R** for earlier runs.
+If Ridge cannot protect the previous session, it pauses saving and shows
+a notice. Check disk space and folder permissions. Temporary write
+failures are retried automatically.
+
+### Notifications (macOS)
+
+macOS only delivers notifications for an app bundle, so a bare
+`cargo run` posts none. Build and open the bundle instead:
+
+```sh
+scripts/bundle-macos.sh && open target/Ridge.app
+```
+
+Ridge notifies only for a tab you can't see (another tab, or another app in
+front). Clicking the notification goes to that tab.
+
+## Checking an agent build
+
+On macOS, `scripts/check-beta.sh --codex --load --seconds 2` adds the
+installed Codex CLI and the 5, 10, 25 and 50 pane load checks to the
+regular tests. The Codex check uses a disposable home, a loopback model
+fixture and Ridge's real Needs You keyboard actions. It answers a question,
+denies command and file requests, answers a second question in the Codex
+terminal and resumes the first conversation.
+The test requires Python 3 and a compatible Codex CLI on PATH.
+
+## Docs
+
+- [Testing Ridge](docs/beta-checks.md) covers the test suite, load checks and manual checks.
+- [Agent notes](docs/agent-notes.md) describe how different agents use the terminal.
+- [Performance baseline](docs/perf.md) records early measurements.
+
+## License
+
+Ridge is available under your choice of the [MIT License](LICENSE-MIT)
+or the [Apache License, Version 2.0](LICENSE-APACHE).
+
+See [NOTICE](NOTICE) for third-party credits and licence terms. The bundled
+JetBrains Mono font files use the [SIL Open Font License 1.1](assets/fonts/OFL.txt).

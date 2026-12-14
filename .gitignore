@@ -1,0 +1,6 @@
+/target
+/.superpowers/
+/.codex-rounds/
+.DS_Store
+/docs/superpowers/
+/docs/screenshots/stage*.png

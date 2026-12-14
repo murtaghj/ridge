@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Run the real Ridge process with isolated sessions and inert local panes.
+
+Build first with cargo build --release --locked. Opens temporary windows.
+Use --load to add the 5/10/25/50-pane checks. No keyboard, clipboard,
+accessibility, network or live assistant access is needed.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+
+STAND_IN = r"""#!/bin/zsh -f
+zmodload zsh/zselect || exit 1
+print -r -- "$RIDGE_SOCKET" > "$HOME/ready-$RIDGE_PANE"
+if [[ -f "$HOME/silent-$RIDGE_PANE" ]]; then
+    zselect -t 3000
+    exit
+fi
+print 'Ridge QA   |   isolated local pane'
+while true; do
+    if [[ -f "$HOME/quiet" ]]; then
+        exec -a claude /bin/zsh -fc '
+            zmodload zsh/zselect || exit 1
+            : > "$HOME/quiet-ready"
+            zselect -t 3000
+        '
+    fi
+    if [[ -e "$HOME/stream" ]]; then
+        for i in {1..5}; do print "Local test pane $RIDGE_PANE: running checks $i"; done
+    fi
+    zselect -t 10
+done
+"""
+
+
+def wait_for(process, condition, seconds=12):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if process.poll() is not None:
+            raise RuntimeError(f"Ridge unexpectedly exited with {process.returncode}")
+        if condition():
+            return
+        time.sleep(0.08)
+    raise TimeoutError("Ridge did not reach the expected state")
+
+
+def scratch_socket(home, pid):
+    return home / "Library/Application Support/Ridge/run" / f"ridge-{pid}.sock"
+
+
+@contextlib.contextmanager
+def instance(exe, home):
+    home.mkdir(exist_ok=True)
+    shell = home / "stand-in"
+    shell.write_text(STAND_IN)
+    shell.chmod(0o700)
+    env = dict(HOME=str(home), SHELL=str(shell), TMPDIR=str(home) + "/",
+               PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", RUST_LOG="ridge=info")
+    log = home / "app.log"
+    with log.open("w") as output:
+        process = subprocess.Popen([exe], cwd=home, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=output, stderr=subprocess.STDOUT)
+        try:
+            socket = scratch_socket(home, process.pid)
+
+            def ready(pane):
+                marker = home / f"ready-{pane}"
+                return (socket.is_socket() and marker.is_file()
+                        and marker.read_text().strip() == str(socket))
+
+            wait_for(process, lambda: ready(1) and "first frame" in log.read_text())
+
+            def cli(pane, *args, wait=True):
+                if not ready(pane) or process.poll() is not None:
+                    raise RuntimeError("Unverified scratch pane")
+                child = subprocess.Popen([exe, *args], cwd=home, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         env=dict(env, RIDGE_SOCKET=str(socket), RIDGE_PANE=str(pane)))
+                if not wait:
+                    return child
+                try:
+                    out, err = child.communicate(timeout=5)
+                except BaseException:
+                    child.kill()
+                    child.communicate()
+                    raise
+                if child.returncode:
+                    raise RuntimeError((args, out, err))
+
+            yield process, log, ready, cli
+        except BaseException:
+            print(log.read_text()[-1200:], file=sys.stderr)
+            raise
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def recovery(exe, home):
+    config = home / ".config/ridge"
+    text = config / "scrollback/1.txt"
+    text.parent.mkdir(parents=True)
+    text.write_text("previous scrollback")
+    broken = b'{"windows":[{"tabs":['
+    session = config / "sessions.json"
+    session.write_bytes(broken)
+    history = config / "history.json"
+    original = b'{"history":[{"saved_at":1,"snapshot":{"windows":[{"tabs":[{},{}]}]}}]}'
+    history.write_bytes(original)
+    with instance(exe, home) as (p, _, _, _):
+        wait_for(p, lambda: session.read_bytes() != broken)
+        backup, = config.glob("recovery-*")
+        assert (backup / "sessions.json").read_bytes() == broken
+        assert (backup / "scrollback/1.txt").read_text() == "previous scrollback"
+        assert history.read_bytes() == original
+        assert len(json.loads(session.read_bytes())["windows"]) == 1
+    print("PASS  Damaged session preserved with scrollback and earlier history", flush=True)
+
+
+def retry(exe, home):
+    config = home / ".config/ridge"
+    blocker = config / "sessions.json.tmp"
+    blocker.mkdir(parents=True)
+    session = config / "sessions.json"
+    with instance(exe, home) as (p, log, _, _):
+        error = "couldn't save the open sessions"
+        wait_for(p, lambda: error in log.read_text())
+        time.sleep(1.4)
+        assert not session.exists()
+        blocker.rmdir()
+        wait_for(p, session.is_file)
+        assert log.read_text().count(error) == 1
+        assert json.loads(session.read_bytes())["windows"][0]["tabs"]
+    print("PASS  Write retried without keyboard or mouse activity", flush=True)
+
+
+def earlier_tabs(exe, home, damaged):
+    config = home / ".config/ridge"
+    config.mkdir(parents=True)
+    session = config / "sessions.json"
+    original = b'{"windows":[{"tabs":[{"name":"Code"},{"name":"Review"}]}]}'
+    session.write_bytes(original)
+    history = config / "history.json"
+    blocker = config / "history.json.tmp"
+    if damaged:
+        history.write_bytes(b'{"history":[')
+    else:
+        blocker.mkdir()
+    with instance(exe, home) as (p, log, _, _):
+        if not damaged:
+            wait_for(p, lambda: "couldn't keep the snapshot history" in log.read_text())
+            time.sleep(1.4)
+            assert session.read_bytes() == original, "Previous tabs lost before history was saved"
+            blocker.rmdir()
+        wait_for(p, lambda: session.read_bytes() != original)
+        if damaged:
+            archives = list(config.glob("recovery-*/history.json"))
+            assert len(archives) == 1, "Damaged history discarded"
+            assert archives[0].read_bytes() == b'{"history":['
+        tabs = json.loads(history.read_bytes())["history"][0]["snapshot"]["windows"][0]["tabs"]
+        assert [tab["name"] for tab in tabs] == ["Code", "Review"]
+    print("PASS  Earlier tabs retained through " +
+          ("damaged history" if damaged else "a failed history write"), flush=True)
+
+
+def silent_named_tab(exe, home):
+    """A named background tab can ask before it writes its title."""
+    with instance(exe, home) as (p, log, ready, cli):
+        (home / "silent-2").touch()
+        cli(1, "tab", "new", "--name", "Design")
+        wait_for(p, lambda: ready(2))
+        client = cli(2, "ask", "Check the icons?", "Ready", "Later", wait=False)
+        try:
+            wait_for(p, lambda: "Check the icons?" in log.read_text())
+            assert "needs you: Design: Check the icons?" in log.read_text()
+        finally:
+            cli(2, "status", "clear")
+            client.wait(timeout=5)
+    print("PASS  Needs You shows the name of a silent background tab", flush=True)
+
+
+def quiet_agent(exe, home):
+    """An agent can send hooks without writing a single byte to the PTY."""
+    with instance(exe, home) as (p, log, ready, _):
+        path = home / ".config/ridge/sessions.json"
+        wait_for(p, path.is_file)
+        time.sleep(0.8)  # Let the initial title poll see only the shell.
+        (home / "quiet").touch()
+        wait_for(p, (home / "quiet-ready").is_file)
+        assert ready(1) and p.poll() is None
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(str(scratch_socket(home, p.pid)))
+            msg = dict(hook_event_name="PermissionRequest", session_id="quiet-session",
+                       tool_name="Bash", tool_input=dict(command="echo test"))
+            peer.sendall(("1\n" + json.dumps(msg)).encode())
+            peer.shutdown(socket.SHUT_WR)
+            wait_for(p, lambda: "questions 0 in_view" in log.read_text())
+
+            def detected():
+                tab = json.loads(path.read_bytes())["windows"][0]["tabs"][0]
+                return tab.get("agent") == "claude"
+
+            wait_for(p, detected, seconds=6)
+    print("PASS  A silent agent is identified at its first request", flush=True)
+
+
+def command_consent(exe, home):
+    with instance(exe, home) as (p, _, ready, cli):
+        cli(1, "tab", "new", "--", "echo", "test")
+        time.sleep(0.8)
+        assert p.poll() is None and not ready(2), "A command started before approval"
+    print("PASS  A socket command waits for the user's approval", flush=True)
+
+
+def blocked_history(exe, home):
+    config = home / ".config/ridge"
+    (config / "history.json.tmp").mkdir(parents=True)
+    session = config / "sessions.json"
+    original = b'{"windows":[{"tabs":[{"name":"Old"},{"name":"Earlier"}]}]}'
+    session.write_bytes(original)
+    text = config / "scrollback/1.txt"
+    text.parent.mkdir()
+    text.write_text("old text")
+    with instance(exe, home) as (p, _, ready, cli):
+        wait_for(p, lambda: session.read_bytes() != original, seconds=7)
+        backup, = config.glob("recovery-*")
+        assert (backup / "sessions.json").read_bytes() == original
+        assert (backup / "scrollback/1.txt").read_text() == "old text"
+        cli(1, "tab", "new")
+        wait_for(p, lambda: ready(2) and len(json.loads(session.read_bytes())["windows"][0]["tabs"]) == 2)
+        assert (backup / "scrollback/1.txt").read_text() == "old text"
+    print("PASS  Persistent history failure keeps earlier tabs and saves current ones", flush=True)
+
+
+def sample(exe, process):
+    fields = subprocess.check_output(
+        ["/bin/ps", "-p", str(process.pid), "-o", "pid=,rss=,time=,comm="], text=True
+    ).strip().split(None, 3)
+    pid, rss, elapsed, path = fields
+    assert int(pid) == process.pid and Path(path).samefile(exe)
+    seconds = 0
+    for part in elapsed.split(":"):
+        seconds = seconds * 60 + float(part)
+    return time.monotonic(), seconds, int(rss) / 1024
+
+
+def measure(exe, process, count, state, seconds):
+    time.sleep(1)
+    start, before, _ = sample(exe, process)
+    time.sleep(seconds)
+    end, after, rss = sample(exe, process)
+    cpu = (after - before) * 100 / (end - start)
+    print(f"{process.pid:>6} {count:>4} {state:>10} {cpu:>7.2f} {rss:>9.1f}", flush=True)
+
+
+def load(exe, home, seconds):
+    print("   PID Tabs      State   CPU %  RSS MiB", flush=True)
+    with instance(exe, home) as (p, log, ready, cli):
+        current = 1
+        for count in (5, 10, 25, 50):
+            for pane in range(current + 1, count + 1):
+                cli(pane - 1, "tab", "new", "--name", f"Local test {pane:02}")
+                wait_for(p, lambda: ready(pane))
+            current = count
+            measure(exe, p, count, "idle", seconds)
+            stream = home / "stream"
+            stream.touch()
+            measure(exe, p, count, "output", seconds)
+            stream.unlink()
+            seen = log.read_text().count("questions 1 in_view")
+            clients = []
+            try:
+                for pane in range(1, count + 1):
+                    clients.append(cli(pane, "ask", "Run the local check?", "Yes", "No", wait=False))
+                wait_for(p, lambda: log.read_text().count("questions 1 in_view") >= seen + count)
+                measure(exe, p, count, "waiting", seconds)
+                assert all(client.poll() is None for client in clients)
+                for pane in range(1, count + 1):
+                    cli(pane, "status", "clear")
+                for client in clients:
+                    assert client.wait(timeout=4) == 1
+            finally:
+                for client in clients:
+                    if client.poll() is None:
+                        client.terminate()
+                        client.wait(timeout=5)
+        wait_for(p, lambda: len(json.loads((home / ".config/ridge/sessions.json").read_bytes())["windows"][0]["tabs"]) == 50)
+    print("PASS  50 tabs saved, all pending scripts released", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--load", action="store_true")
+    parser.add_argument("--seconds", type=int, default=5, choices=range(1, 61), metavar="1-60")
+    parser.add_argument("--debug", action="store_true")
+    args = parser.parse_args()
+    if sys.platform != "darwin" or not __debug__:
+        parser.error("Use macOS with Python assertions enabled")
+    profile = "debug" if args.debug else "release"
+    source = Path(__file__).resolve().parents[1] / "target" / profile / "ridge"
+    with tempfile.TemporaryDirectory(prefix="rq-", dir="/tmp") as tmp:
+        root = Path(tmp).resolve()
+        bundle = root / "Ridge QA.app/Contents"
+        exe = bundle / "MacOS/ridgeqa"
+        exe.parent.mkdir(parents=True)
+        shutil.copy2(source, exe)
+        (bundle / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleIdentifier="local.ridge.beta.check", CFBundleName="Ridge QA",
+            CFBundleExecutable=exe.name, CFBundlePackageType="APPL", NSHighResolutionCapable=True,
+        )))
+        recovery(exe, root / "recovery")
+        retry(exe, root / "retry")
+        earlier_tabs(exe, root / "history-retry", False)
+        earlier_tabs(exe, root / "history-damage", True)
+        blocked_history(exe, root / "history-blocked")
+        command_consent(exe, root / "command-consent")
+        quiet_agent(exe, root / "quiet-agent")
+        silent_named_tab(exe, root / "silent-named-tab")
+        if args.load:
+            load(exe, root / "load", args.seconds)
+
+
+if __name__ == "__main__":
+    main()
