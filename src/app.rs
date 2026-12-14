@@ -232,7 +232,7 @@ impl App {
             drag: None,
             quit_asker: None,
             awake_mode: AwakeMode::Auto,
-            power: PowerAssertion::default(),
+            power: Default::default(),
             last_working: None,
             badge: 0,
             addon_offer_done: false,
