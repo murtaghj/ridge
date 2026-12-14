@@ -74,33 +74,34 @@ impl HookServer {
                     proxy.send_to(pane, PaneEvent::OpenTab(tab));
                     continue;
                 }
+                let context = hooks::context(&message);
                 if let Some((pane, usage)) = crate::agent::usage::decode(&message) {
-                    proxy.send_to(pane, PaneEvent::HookUsage(usage));
+                    proxy.send_to(pane, PaneEvent::HookUsage(Box::new(usage), context));
                     continue;
                 }
-                if let (Some((pane, always)), Some((_, session, hooks::HookSignal::Permission(text)))) =
-                    (hooks::decode_permission(&message), hooks::decode_report(&message))
+                if let (Some((pane, always)), Some((_, hooks::HookSignal::Permission(text)))) =
+                    (hooks::decode_permission(&message), hooks::decode(&message))
                 {
                     // Its hook stays connected, waiting for the answer.
                     let reply = crate::events::Reply::new(stream);
                     let detail = hooks::decode_tool(&message).map(|(_, tool)| tool);
-                    proxy.send_to(pane, PaneEvent::HookAsk { message: text, detail, always, choices: Vec::new(), session, keep: false, reply });
+                    proxy.send_to(pane, PaneEvent::HookAsk { message: text, detail, always, choices: Vec::new(), context, keep: false, reply });
                     continue;
                 }
                 if let Some((pane, tool)) = hooks::decode_tool(&message) {
                     proxy.send_to(pane, PaneEvent::HookTool(tool));
                 }
-                if let (Some((pane, choices)), Some((_, session, hooks::HookSignal::Waiting(text)))) =
-                    (hooks::decode_question(&message), hooks::decode_report(&message))
+                if let (Some((pane, choices)), Some((_, hooks::HookSignal::Waiting(text)))) =
+                    (hooks::decode_question(&message), hooks::decode(&message))
                 {
                     // Its hook stays connected, waiting for a choice.
                     let reply = crate::events::Reply::new(stream);
                     let keep = hooks::decode_keep(&message);
-                    proxy.send_to(pane, PaneEvent::HookAsk { message: text, detail: None, always: None, choices, session, keep, reply });
+                    proxy.send_to(pane, PaneEvent::HookAsk { message: text, detail: None, always: None, choices, context, keep, reply });
                     continue;
                 }
-                match hooks::decode_report(&message) {
-                    Some((pane, session, signal)) => proxy.send_to(pane, PaneEvent::Hook(signal, session)),
+                match hooks::decode(&message) {
+                    Some((pane, signal)) => proxy.send_to(pane, PaneEvent::Hook(signal, context)),
                     None => log::debug!("unreadable hook report dropped"),
                 }
             }

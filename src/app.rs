@@ -852,7 +852,7 @@ impl ApplicationHandler<UserEvent> for App {
         let (id, event) = match event {
             UserEvent::Pane { id, event } => {
                 #[cfg(unix)]
-                if matches!(event, crate::events::PaneEvent::HookUsage(_)) {
+                if matches!(event, crate::events::PaneEvent::HookUsage(..)) {
                     self.local_budget = Default::default();
                 }
                 (id, event)

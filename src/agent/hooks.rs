@@ -446,6 +446,10 @@ pub fn compact(json: &str) -> Option<String> {
             small.insert(key.to_string(), value.clone());
         }
     }
+    if report.get("agent_id").is_none()
+        && let Some(mode) = report["permission_mode"].as_str().and_then(super::claude_launch::permission_mode) {
+            small.insert("permission_mode".into(), mode.into());
+        }
     if report["hook_event_name"] == "PermissionRequest" && question(&report).is_none() {
         if permission_detail(&report).is_some() {
             let mut input = report["tool_input"].as_object()?.clone();
@@ -493,7 +497,6 @@ pub fn decode(message: &str) -> Option<(PaneId, HookSignal)> {
     Some((PaneId(pane.trim().parse().ok()?), signal_from_hook(json)?))
 }
 
-/// A received message in full: the pane, the session, what it reported.
 /// Whether the question in `message` is one only Ridge's list can answer
 /// (it came from `ridge ask`, not from an agent with its own picker).
 pub fn decode_keep(message: &str) -> bool {
@@ -502,9 +505,21 @@ pub fn decode_keep(message: &str) -> bool {
     report.is_some_and(|r| r.get(super::command::KEEP_KEY).and_then(|k| k.as_bool()) == Some(true))
 }
 
-pub fn decode_report(message: &str) -> Option<(PaneId, Option<String>, HookSignal)> {
-    let (pane, signal) = decode(message)?;
-    Some((pane, decode_session(message).map(|(_, id)| id), signal))
+/// The conversation that sent a report, including a mode changed inside Claude.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookContext {
+    pub id: Option<String>,
+    pub permission_mode: Option<&'static str>,
+}
+
+pub fn context(message: &str) -> HookContext {
+    let Some((_, json)) = message.split_once('\n') else { return HookContext::default() };
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(json) else { return HookContext::default() };
+    HookContext {
+        id: report["session_id"].as_str().filter(|id| !id.is_empty()).map(str::to_string),
+        permission_mode: report["permission_mode"].as_str().filter(|_| report.get("agent_id").is_none())
+            .and_then(super::claude_launch::permission_mode),
+    }
 }
 
 #[cfg(test)]
@@ -833,6 +848,17 @@ mod tests {
         let ask = compact(&hook("Notification", r#","message":"Allow?""#)).unwrap();
         assert_eq!(signal_from_hook(&ask), Some(HookSignal::Notice("Allow?".into())));
         assert_eq!(compact("junk"), None);
+    }
+
+    #[test]
+    fn a_subagent_cannot_change_the_main_sessions_restore_mode() {
+        let mode = |extra: &str| {
+            let json = hook("PreToolUse", extra);
+            context(&encode("1", &compact(&json).unwrap())).permission_mode
+        };
+        assert_eq!(mode(r#","permission_mode":"plan""#), Some("plan"));
+        assert_eq!(mode(r#","permission_mode":"plan","agent_id":"worker""#), None);
+        assert_eq!(mode(r#","permission_mode":"arbitrary""#), None);
     }
 
     #[test]

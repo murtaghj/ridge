@@ -19,19 +19,25 @@ fn stem(path: &str) -> &str {
 
 /// The agent in `agents` that `args` runs, if any.
 pub fn agent_name(args: &[String], agents: &[&str]) -> Option<String> {
+    let (candidate, _) = invocation(args)?;
+    agents.iter().find(|&&a| a == candidate).map(|a| a.to_string())
+}
+
+/// Program and arguments after stripping any interpreter and script path.
+pub(super) fn invocation(args: &[String]) -> Option<(&str, &[String])> {
     let argv0 = args.first()?;
     let exe = stem(argv0.trim_start_matches('-'));
     // Versioned Pythons too (`python3.12`, as in Homebrew's shebangs).
     let versioned_python =
         exe.strip_prefix("python3.").is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
-    let candidate = if exe == "ridge" && args.get(1).is_some_and(|arg| arg == "codex") {
-        "codex"
+    if exe == "ridge" && args.get(1).is_some_and(|arg| arg == "codex") {
+        Some(("codex", &args[2..]))
     } else if INTERPRETERS.contains(&exe) || versioned_python {
-        stem(args[1..].iter().find(|a| !a.starts_with('-'))?)
+        let (i, script) = args.iter().enumerate().skip(1).find(|(_, a)| !a.starts_with('-'))?;
+        Some((stem(script), &args[i + 1..]))
     } else {
-        exe
-    };
-    agents.iter().find(|&&a| a == candidate).map(|a| a.to_string())
+        Some((exe, &args[1..]))
+    }
 }
 
 /// The name to show for a process: its argv[0] without the folder, else the

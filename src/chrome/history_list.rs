@@ -193,7 +193,7 @@ mod tests {
     fn tab(agent: Option<&str>, cwd: &str, title: Option<&str>) -> TabSnap {
         TabSnap {
             cwd: Some(cwd.into()),
-            agent: agent.map(|a| SavedSession { agent: a.into(), session: None, cwd: cwd.into() }),
+            agent: agent.map(|a| SavedSession::capture(a, None, cwd.into(), &[])),
             title: title.map(str::to_string),
             ..Default::default()
         }

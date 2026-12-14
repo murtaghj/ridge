@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::claude_launch::ClaudeLaunch;
+
 /// One agent session in a tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSession {
@@ -14,6 +16,30 @@ pub struct SavedSession {
     pub session: Option<String>,
     /// The folder it was started in.
     pub cwd: PathBuf,
+    /// A small allowlist of per-conversation options. Empty for other agents.
+    pub claude: ClaudeLaunch,
+}
+
+impl SavedSession {
+    pub fn capture(agent: &str, session: Option<&str>, cwd: PathBuf, argv: &[String]) -> Self {
+        let (claude, target) = if agent == "claude" { ClaudeLaunch::capture(argv) } else { Default::default() };
+        Self { agent: agent.to_owned(), session: session.map(str::to_owned).or(target), cwd, claude }
+    }
+
+    pub fn restore_notice(&self, input: Option<&RestoreInput>) -> Option<&'static str> {
+        if self.agent != "claude" || input.is_some_and(|i| i.run) { return None; }
+        Some(if input.is_none() {
+            "Ridge couldn’t safely resume Claude.\nCheck the original folder and session."
+        } else if self.claude.needs_review() {
+            "Ridge skipped custom settings or tool rules.\nCheck permissions before pressing Enter."
+        } else {
+            "No session ID. Claude will open this folder’s latest chat.\nCheck permissions before pressing Enter."
+        })
+    }
+
+    fn bypasses_permissions(&self) -> bool {
+        self.agent == "claude" && self.claude.bypasses_permissions()
+    }
 }
 
 /// The shell command that picks `saved` up again, or `None` for an agent
@@ -21,17 +47,16 @@ pub struct SavedSession {
 pub fn resume_command(saved: &SavedSession) -> Option<String> {
     use super::Provider;
     let provider = Provider::named(&saved.agent)?;
-    match saved.session.as_deref() {
-        None => Some(match provider {
-            Provider::Codex => "codex resume",
-            Provider::Claude => "claude --continue",
-        }.to_string()),
-        Some(id) if super::valid_session_id(id) => Some(match provider {
-            Provider::Codex => format!("codex resume {id}"),
-            Provider::Claude => format!("claude --resume {id}"),
-        }),
-        _ => None,
+    let id = saved.session.as_deref();
+    if id.is_some_and(|id| !super::valid_session_id(id)) { return None; }
+    let mut args = vec![saved.agent.clone()];
+    match provider {
+        Provider::Codex => args.push("resume".into()),
+        Provider::Claude => args.push(if id.is_some() { "--resume" } else { "--continue" }.into()),
     }
+    if let Some(id) = id { args.push(id.to_owned()); }
+    if provider == Provider::Claude { saved.claude.append_to(&mut args); }
+    shell_line(&args)
 }
 
 /// One tab as it was: its folder, its agent session if it had one, and
@@ -110,7 +135,14 @@ pub struct RestoreInput {
 pub fn restore_input(tab: &TabSnap) -> Option<RestoreInput> {
     if let Some(agent) = &tab.agent {
         if let Some(text) = resume_command(agent) {
-            return Some(RestoreInput { text, run: true });
+            // A missing folder falls back to HOME. And --continue can pick
+            // another tab's conversation. Never auto-bypass in either case.
+            let exact = agent.agent == "claude" && agent.claude.needs_exact_target();
+            if exact && !tab.cwd.as_deref().is_some_and(|cwd| cwd.is_absolute() && cwd.is_dir()) {
+                return None;
+            }
+            let review = agent.agent == "claude" && agent.claude.needs_review();
+            return Some(RestoreInput { text, run: !review && (!exact || agent.session.is_some()) });
         }
         // TODO: check these against the real tools, then let them run.
         let text = match agent.agent.as_str() {
@@ -244,6 +276,12 @@ pub fn tab_label(tab: &TabSnap) -> (String, Option<String>) {
         (None, Some(folder)) => format!("{what} — {folder}"),
         (None, None) => what,
     };
+    let name = match tab.agent.as_ref() {
+        Some(a) if a.bypasses_permissions() && a.claude.needs_review() => format!("Bypass · Review settings · {name}"),
+        Some(a) if a.bypasses_permissions() => format!("Bypass · {name}"),
+        Some(a) if a.claude.needs_review() => format!("Review settings · {name}"),
+        _ => name,
+    };
     (name, tab.title.clone().filter(|t| !t.trim().is_empty()))
 }
 
@@ -304,7 +342,7 @@ fn to_value(snapshot: &Snapshot) -> Value {
                 .tabs
                 .iter()
                 .map(|t| {
-                    json!({
+                    let mut tab = json!({
                         "cwd": t.cwd.as_ref().map(|c| c.to_string_lossy()),
                         "agent": t.agent.as_ref().map(|a| &a.agent),
                         "session": t.agent.as_ref().and_then(|a| a.session.as_ref()),
@@ -312,7 +350,11 @@ fn to_value(snapshot: &Snapshot) -> Value {
                         "id": t.id,
                         "title": t.title,
                         "name": t.name,
-                    })
+                    });
+                    if let Some(a) = &t.agent && a.agent == "claude" && a.claude != ClaudeLaunch::default() {
+                        tab["claude"] = json!(a.claude);
+                    }
+                    tab
                 })
                 .collect();
             json!({ "active": w.active, "tabs": tabs, "frame": w.frame.map(|f| json!([f.x, f.y, f.w, f.h])) })
@@ -334,6 +376,7 @@ pub(super) fn from_value(value: &Value) -> Snapshot {
         let agent = entry.get("agent").and_then(Value::as_str).zip(cwd.clone()).map(|(agent, cwd)| SavedSession {
             agent: agent.to_string(),
             session: entry.get("session").and_then(Value::as_str).map(str::to_string),
+            claude: entry.get("claude").filter(|_| agent == "claude").map(ClaudeLaunch::from_saved).unwrap_or_default(),
             cwd,
         });
         let command = entry.get("command").and_then(Value::as_array).map(|args| args.iter().filter_map(Value::as_str).map(str::to_string).collect());
@@ -398,6 +441,11 @@ pub fn offer_text(snapshot: &Snapshot) -> (String, String) {
         if let Some(folder) = folder {
             body = format!("{body}, in {}", folder.to_string_lossy());
         }
+    }
+    let bypass = snapshot.windows.iter().flat_map(|w| &w.tabs).filter_map(|t| t.agent.as_ref())
+        .filter(|a| a.bypasses_permissions()).count();
+    if bypass > 0 {
+        body = format!("{} with permission bypass\n{body}", count(bypass, "Claude tab"));
     }
     ("Reopen where you left off?".to_string(), body)
 }
@@ -614,7 +662,7 @@ mod tests {
     }
 
     fn claude(id: Option<&str>, cwd: &str) -> SavedSession {
-        SavedSession { agent: "claude".into(), session: id.map(str::to_string), cwd: cwd.into() }
+        SavedSession::capture("claude", id, cwd.into(), &[])
     }
 
     fn shell(cwd: &str) -> TabSnap {
@@ -626,7 +674,7 @@ mod tests {
     }
 
     fn other(agent: &str) -> TabSnap {
-        TabSnap { cwd: Some("/tmp".into()), agent: Some(SavedSession { agent: agent.into(), session: None, cwd: "/tmp".into() }), ..Default::default() }
+        TabSnap { cwd: Some("/tmp".into()), agent: Some(SavedSession::capture(agent, None, "/tmp".into(), &[])), ..Default::default() }
     }
 
     fn running(args: &[&str]) -> TabSnap {
@@ -792,6 +840,44 @@ mod tests {
     }
 
     #[test]
+    fn claude_launch_options_belong_to_one_tab_through_history() {
+        let snapshot = from_json(r#"{"windows":[{"tabs":[
+            {"cwd":"/tmp","agent":"claude","session":"one","name":"Build",
+             "claude":{"skip_permissions":true,"model":"sonnet","effort":"high"}},
+            {"cwd":"/tmp","agent":"claude","session":"two"},
+            {"cwd":"/tmp","agent":"codex","session":"three","claude":{"skip_permissions":true}}
+        ]}]}"#);
+        let entries = history_from_json(&history_to_json(&[HistoryEntry { saved_at: 10, snapshot }]));
+        let snap = &entries[0].snapshot;
+        let tabs = &snap.windows[0].tabs;
+        assert_eq!(restore_input(&tabs[0]), input("claude --resume one --dangerously-skip-permissions --model sonnet --effort high", true));
+        assert_eq!(restore_input(&tabs[1]), input("claude --resume two", true));
+        assert_eq!(restore_input(&tabs[2]), input("codex resume three", true));
+        assert!(tab_label(&tabs[0]).0.contains("Bypass"));
+        assert!(offer_text(snap).1.contains("bypass"));
+    }
+
+    #[test]
+    fn a_private_settings_file_is_not_replayed_and_its_absence_requires_review() {
+        let argv = ["claude", "--settings", "private.json", "--dangerously-skip-permissions"].map(String::from);
+        let mut tab = agent_tab(Some("one"), "/tmp");
+        tab.agent = Some(SavedSession::capture("claude", Some("one"), "/tmp".into(), &argv));
+        assert_eq!(restore_input(&tab), input("claude --resume one --dangerously-skip-permissions", false));
+    }
+
+    #[test]
+    fn bypass_never_auto_runs_in_a_different_conversation_or_directory() {
+        let snap = from_json(r#"{"windows":[{"tabs":[
+            {"cwd":"/tmp","agent":"claude","claude":{"permission_mode":"bypassPermissions"}},
+            {"cwd":"/tmp/ridge-nonexistent-directory-for-tests/gone","session":"abc",
+             "agent":"claude","claude":{"skip_permissions":true}}
+        ]}]}"#);
+        let tabs = &snap.windows[0].tabs;
+        assert_eq!(restore_input(&tabs[0]), input("claude --continue --permission-mode bypassPermissions", false));
+        assert_eq!(restore_input(&tabs[1]), None);
+    }
+
+    #[test]
     fn a_known_session_resumes_by_id() {
         let s = claude(Some("0b5e1c2a-7f3d-4e21-9a10-1234567890ab"), "/tmp");
         assert_eq!(resume_command(&s).as_deref(), Some("claude --resume 0b5e1c2a-7f3d-4e21-9a10-1234567890ab"));
@@ -807,7 +893,7 @@ mod tests {
         for bad in ["x; rm -rf ~", "$(reboot)", "a b", "", "id`ls`", "a\nb", &"a".repeat(200)] {
             assert_eq!(resume_command(&claude(Some(bad), "/tmp")), None, "{bad:?}");
         }
-        let other = SavedSession { agent: "codex; reboot".into(), session: None, cwd: "/tmp".into() };
+        let other = SavedSession::capture("codex; reboot", None, "/tmp".into(), &[]);
         assert_eq!(resume_command(&other), None);
     }
 

@@ -6,6 +6,7 @@ pub mod board;
 #[cfg(unix)]
 pub mod budget;
 pub mod claude_addon;
+pub mod claude_launch;
 #[cfg(unix)]
 pub mod codex;
 pub mod command;

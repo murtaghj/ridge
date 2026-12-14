@@ -60,7 +60,7 @@ supported versions and how to connect. See [Shortcuts](#shortcuts) for Linux key
 | Action | macOS | Linux |
 |---|---|---|
 | New tab (in the current folder) | Cmd+T | Ctrl+Shift+T |
-| Reopen the last closed tab (a new shell in its folder) | Cmd+Shift+T | not yet |
+| Reopen the last closed tab (resume Claude or open a shell in its folder) | Cmd+Shift+T | not yet |
 | Reopen an earlier run's windows and tabs | Cmd+Shift+R | not yet |
 | Find in the tab's text | Cmd+F | Ctrl+Shift+F |
 | Next match (older) / previous | Cmd+G / Cmd+Shift+G | Ctrl+Shift+G |
@@ -428,9 +428,12 @@ Earlier Windows…). Ridge only offers by itself when the last run did not
 quit cleanly: it crashed, was killed, or the computer went down under it.
 Reopening brings it all back:
 
-- **Claude** tabs resume their own conversation (`claude --resume <id>` with
-  the add-on, `claude --continue` without). **Codex** tabs reopen the saved
-  thread with `codex resume <id>`. Snapshots without an ID open the picker,
+- **Claude** tabs use `claude --resume <id>` when the add-on reports an ID
+  or the launch command identifies a specific conversation. Otherwise
+  `claude --continue` picks the latest conversation in the folder.
+  **Cmd+Shift+T** also resumes a Claude tab you just closed.
+- **Codex** tabs reopen the saved thread with `codex resume <id>`.
+  Snapshots without an ID open the picker,
   so two tabs in the same folder cannot silently restore the same thread.
 - **Other tabs** reopen in their folder with their earlier text shown dimmed
   above the new prompt (the last 2000 lines, kept privately in
@@ -438,6 +441,19 @@ Reopening brings it all back:
   `ssh host`), its command is typed at the prompt but not run: press Enter
   if you want it again.
 - opencode and Gemini tabs get their resume command typed but not run.
+
+Ridge saves Claude launch settings separately for each tab, including
+`--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`,
+`--permission-mode`, model, effort, named agent and supported tool rules.
+The history list marks bypass tabs. If Claude reports that you switched
+out of bypass, Ridge uses that mode on restore. A hook alone cannot turn
+bypass on. Older snapshots have no saved flags.
+
+Ridge leaves the command for you to review if permissions could carry
+over to another conversation without a known ID, or if custom settings
+or tool rules couldn't be restored. It skips elevated restores when the
+original folder is missing. Ridge never replays the original prompt,
+inline agent definitions or settings files.
 
 Windows go back where they were, unless that display is gone. Only the
 card's buttons answer it. "Not now" loses nothing: the last five runs are
