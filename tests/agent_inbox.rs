@@ -113,6 +113,63 @@ fn suggestions_are_for_direct_closing_requests_only() {
 }
 
 #[test]
+fn reply_requests_survive_formatting_and_hook_delivery() {
+    for request in [
+        "Can I publish the preview to staging?",
+        "May I remove the old layout?",
+        "OK if I update the lockfile?",
+        "Do you want SSO or a password login?",
+        "Which region should the preview use?",
+        "What is the repository URL?",
+        "Could you share the mobile breakpoint?",
+        "Please confirm whether the legacy route is still required.",
+        "Pick one and I’ll update the mobile view.",
+        "The API is changing, so I need your go-ahead before I continue.",
+        "I’m waiting on your reply about the launch date.",
+        "I’ll hold until you confirm the branch.",
+    ] {
+        for input in [
+            format!("`cargo test` passed. {request}"),
+            format!("Tests passed.\r\n\r\n- **{request}**"),
+            format!("**Quick question:** {request}"),
+        ] {
+            let mut summary = Summary::capture(&input);
+            summary.bound();
+            assert_eq!(summary.suggestion.as_deref(), Some(request), "{input:?}");
+            assert!(summary.decisions.is_empty());
+
+            let stop = serde_json::json!({"hook_event_name":"Stop", "session_id":"alpha",
+                "last_assistant_message":input});
+            let wire = hooks::compact(&stop.to_string()).unwrap();
+            let Some(HookSignal::Summary(claude)) = hooks::signal_from_hook(&wire) else { panic!() };
+            assert_eq!(claude, summary);
+        }
+    }
+}
+
+#[test]
+fn instructions_examples_and_optional_extras_stay_plain_previews() {
+    for input in [
+        "The dialog now says:\n**Should I publish the preview?**",
+        "The docs show this prompt:\nCan I delete the file?",
+        "Example: `Build passed. Should I publish?`",
+        "Sample output: `Tests complete. Can I publish?",
+        "I’m waiting on your CI jobs to finish.",
+        "I’ll wait for your approval before merging unless the timeout expires.",
+        "Open Settings. Pick one from the menu.",
+        "Confirm your email to finish sign-up.",
+        "Paste the error into the search box.",
+        "Done. Can I help with another task?",
+        "Done. Would you like me to add an example as well?",
+        "Would you like me to walk you through it?",
+        "Which one did I pick? The faster one.",
+    ] {
+        let summary = Summary::capture(input);
+        assert!(summary.suggestion.is_none() && summary.decisions.is_empty(), "{input:?}");
+    }
+}
+
+#[test]
 fn claude_compaction_keeps_the_closing_request_but_limits_its_context() {
     let q = "Should I deploy the preview?";
     let input = serde_json::json!({"hook_event_name":"Stop","session_id":"alpha",
