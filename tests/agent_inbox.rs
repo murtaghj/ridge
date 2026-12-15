@@ -170,6 +170,91 @@ fn instructions_examples_and_optional_extras_stay_plain_previews() {
 }
 
 #[test]
+fn a_recommendation_belongs_in_context_and_never_in_the_pinned_question() {
+    let lead = "Both exports are ready.";
+    let question = "Which format should I publish?";
+    let advice = "I'd recommend CSV for compatibility.";
+    let message = format!("{lead} {question} {advice}");
+    let rows = [row(&claude(&message))];
+    let mut inbox = Inbox::default();
+    inbox.sync(&rows);
+    let menu = view(&inbox, &rows, View::All);
+    let card = menu.selected_entry().unwrap();
+    assert!(card.suggested);
+    assert_eq!(card.message, question);
+    assert_eq!(card.context, format!("{advice} {lead}"));
+    assert_eq!(inbox.attention(), 0);
+    assert!(inbox.records().is_empty());
+
+    let mut dismissed = Inbox::default();
+    dismissed.sync(&rows);
+    dismissed.dismiss_suggestion(card.pane.unwrap(), card.update.unwrap());
+    let plain = view(&dismissed, &rows, View::All);
+    assert_eq!(plain.selected_entry().unwrap().message, message);
+    assert!(dismissed.records().is_empty());
+
+    inbox.pin_from(&card.session, &card.title, &card.message, card.pane.zip(card.update));
+    assert_eq!(inbox.records()[0].text, question);
+    let pinned = view(&inbox, &rows, View::Decisions);
+    assert_eq!(pinned.selected_entry().unwrap().context, card.context);
+}
+
+#[test]
+fn question_and_recommendation_survive_compaction_and_revalidation() {
+    let question = "Should the report cover a week or a month?";
+    let advice = "I’d pick a week to keep it readable.";
+    let message = format!("{}\n\n**{question}**\n{advice}", "語".repeat(10_000));
+    let input = serde_json::json!({"hook_event_name":"Stop", "session_id":"alpha",
+        "last_assistant_message":message});
+    let wire = hooks::compact(&input.to_string()).unwrap();
+    let Some(HookSignal::Summary(mut summary)) = hooks::signal_from_hook(&wire) else { panic!() };
+    assert_eq!(summary.suggestion.as_deref(), Some(question));
+    assert_eq!(summary.text.chars().count(), 1200);
+    assert!(summary.text.ends_with(&format!("{question} {advice}")));
+    summary.text = format!("{question} No, this is already done.");
+    summary.bound();
+    assert!(summary.suggestion.is_none());
+}
+
+#[test]
+fn recognize_short_confirmations_but_ignore_examples_and_completed_work() {
+    for (input, request) in [
+        ("The file is ready — can you clarify?", "can you clarify?"),
+        ("There are two exports; do you want both?", "do you want both?"),
+        ("Does that match what you had in mind?", "Does that match what you had in mind?"),
+        ("Are you happy with the new colour?", "Are you happy with the new colour?"),
+        ("April only, or May too?", "April only, or May too?"),
+        ("How do you want to proceed? I can sync now or queue it.", "How do you want to proceed?"),
+        ("Would you rather keep the original? If so, I'll restore it.", "Would you rather keep the original?"),
+        ("Which plan do you prefer? I’d lean towards the first.", "Which plan do you prefer?"),
+        ("Could you describe the error?", "Could you describe the error?"),
+        ("Once you approve, I’ll prepare the handover.", "Once you approve, I’ll prepare the handover."),
+        ("With your go-ahead, I'll start.", "With your go-ahead, I'll start."),
+    ] {
+        let mut summary = Summary::capture(input);
+        summary.bound();
+        assert_eq!(summary.suggestion.as_deref(), Some(request), "{input:?}");
+        assert_eq!(summary.text, input);
+    }
+    for input in [
+        "Should I publish? No, I already did.",
+        "Should I publish? I’d recommend waiting. I already told the editor.",
+        "What is the best file format? I recommend CSV.",
+        "The tooltip reads:\nShould I publish? I’d recommend waiting.",
+        "What should I use? I recommend JSON, but I already sent CSV.",
+        "All done. Want it as a PDF too?",
+        "Would you like me to also send a copy? I can email or print it.",
+        "Once you approved the draft, I sent it.",
+        "Once you approve the prompt, the app opens.",
+        "Should I enable it? I recommend waiting unless you need it now.",
+        "The old label was `Close; should I save?`",
+        "Should I archive this?\n\n```\nI’d recommend waiting.",
+    ] {
+        assert_eq!(Summary::capture(input).suggestion, None, "{input:?}");
+    }
+}
+
+#[test]
 fn claude_compaction_keeps_the_closing_request_but_limits_its_context() {
     let q = "Should I deploy the preview?";
     let input = serde_json::json!({"hook_event_name":"Stop","session_id":"alpha",

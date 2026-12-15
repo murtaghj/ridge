@@ -98,14 +98,21 @@ impl Summary {
         // Capture the request before compaction. Keep the complete question
         // within the same preview budget even after a very long explanation.
         let (text, suggestion) = if decisions.is_empty() && !fence
-            && let Some((before, request)) = super::suggestions::closing_request(message)
+            && let Some((before, request, followup)) = super::suggestions::closing_request(message)
         {
             let question = plain(request, 400);
-            let mut text = plain(before, 1199 - question.chars().count());
+            let followup = plain(followup, 480);
+            let remaining = 1199 - question.chars().count()
+                - followup.chars().count() - usize::from(!followup.is_empty());
+            let mut text = plain(before, remaining);
             if !text.is_empty() {
                 text.push(' ');
             }
             text.push_str(&question);
+            if !followup.is_empty() {
+                text.push(' ');
+                text.push_str(&followup);
+            }
             (text, Some(question))
         } else {
             (plain(message, 1200), None)
@@ -143,8 +150,7 @@ impl Summary {
         }
         self.decisions.retain(|q| !q.is_empty());
         self.suggestion = self.suggestion.take().map(|q| plain(&q, 400)).filter(|q| {
-            self.decisions.is_empty() && self.text.ends_with(q.as_str())
-                && super::suggestions::is_request(q)
+            self.decisions.is_empty() && super::suggestions::matches_preview(&self.text, q)
         });
     }
 }

@@ -2,10 +2,11 @@
 //! to request a permission, send a reply, or write a decision.
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Only consider a closing sentence. A question followed by an explanation
-/// is often the agent answering itself. The caller excludes fenced code.
-pub(super) fn closing_request(message: &str) -> Option<(&str, &str)> {
+/// Return the lead-in, the request and any closing recommendation separately.
+/// Only the request can be pinned. The caller excludes fenced code.
+pub(super) fn closing_request(message: &str) -> Option<(&str, &str, &str)> {
     let message = message.trim_end();
+    let (message, followup) = split_recommendation(message);
     // UAX #29 can split the closing Markdown markers off after a '?',
     // so remove the matched formatting around the sentence separately.
     let bold = ["**", "__"].into_iter().find(|marker| message.ends_with(marker));
@@ -41,6 +42,17 @@ pub(super) fn closing_request(message: &str) -> Option<(&str, &str)> {
     if lead.ends_with(['?', ':']) {
         return None;
     }
+    // Sentence segmentation leaves clauses joined by a semicolon or
+    // dash together. Keep the setup in the preview, out of a pinned ask.
+    let (before, sentence) = if sentence.ends_with('?')
+        && let Some((setup, question)) = sentence.rsplit_once([';', '—'])
+        && !setup.contains(['?', ':', '`', '"', '“', '”'])
+        && is_request(question.trim_start())
+    {
+        (message.strip_suffix(question)?.trim_end(), question.trim_start())
+    } else {
+        (before, sentence)
+    };
     let sentence =
         sentence.strip_prefix("- ").or_else(|| sentence.strip_prefix("* ")).unwrap_or(sentence);
     let request =
@@ -49,10 +61,79 @@ pub(super) fn closing_request(message: &str) -> Option<(&str, &str)> {
         .iter()
         .find_map(|prefix| request.strip_prefix(prefix))
         .unwrap_or(request);
-    (request.chars().count() <= 400 && is_request(request)).then_some((before, request))
+    (request.chars().count() <= 400
+        && is_request(request)
+        && (followup.is_empty() || asks_for_choice(request)))
+    .then_some((before, request, followup))
 }
 
-pub(super) fn is_request(request: &str) -> bool {
+/// A short recommendation can follow a real choice. Don't scan backwards
+/// past another sentence, an answer, or a change of topic.
+fn split_recommendation(message: &str) -> (&str, &str) {
+    let tail = &message[message.ceil_char_boundary(message.len().saturating_sub(512))..];
+    let Some((_, rest)) = tail.rsplit_once('?') else {
+        return (message, "");
+    };
+    let rest = rest.strip_prefix("**").or_else(|| rest.strip_prefix("__")).unwrap_or(rest);
+    if rest.is_empty() || rest.len() > 480 || !rest.starts_with(char::is_whitespace) {
+        return (message, "");
+    }
+    let line = rest.trim();
+    if line.is_empty() || line.contains(['\r', '\n']) || line.unicode_sentences().nth(1).is_some() {
+        return (message, "");
+    }
+    let words = line.replace('’', "'").to_ascii_lowercase();
+    let alternative = words.starts_with("i can ") && words.contains(" or ");
+    if (alternative
+        || starts(
+            &words,
+            &[
+                "i'd recommend ",
+                "i recommend ",
+                "i'd suggest ",
+                "i'd prefer ",
+                "i'd lean ",
+                "i'd go with ",
+                "i'd pick ",
+                "i'd put ",
+                "my recommendation ",
+                "my pick ",
+                "if so, i'll ",
+                "if so, i can ",
+                "or if you'd rather ",
+                "or tell me which ",
+                "or tell me what ",
+                "say go and i'll ",
+                "if so, tell me ",
+                "tell me once ",
+            ],
+        ))
+        && !contains(&words, &[" already ", " went ahead ", " no need ", " unless "])
+    {
+        return (message[..message.len() - rest.len()].trim_end(), line);
+    }
+    (message, "")
+}
+
+pub(super) fn matches_preview(text: &str, request: &str) -> bool {
+    if request.is_empty() || !is_request(request) {
+        return false;
+    }
+    text.ends_with(request)
+        || (request.ends_with('?')
+            && asks_for_choice(request)
+            && split_recommendation(text).0.ends_with(request))
+}
+
+// A recommendation may answer a factual question. Require a choice
+// or a direct request to the reader before looking past it.
+fn asks_for_choice(request: &str) -> bool {
+    let words = request.to_ascii_lowercase();
+    starts(&words, &["should ", "shall ", "can i ", "may i ", "want me ", "does that "])
+        || contains(&words, &[" you ", " or ", " should "])
+}
+
+fn is_request(request: &str) -> bool {
     let words = request
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -99,6 +180,8 @@ fn contains(text: &str, phrases: &[&str]) -> bool {
 }
 
 fn direct_question(q: &str) -> bool {
+    // In "A only, or B too?" the extra scope is the choice itself.
+    let scope_choice = q.contains(" only, or ") || q.contains(" only or ");
     if starts(
         q,
         &[
@@ -108,12 +191,14 @@ fn direct_question(q: &str) -> bool {
             "can i do anything ",
             "can i suggest ",
         ],
-    ) || contains(
-        q,
-        &[" also ", "anything else", " as well", " walk you through ", " explain how "],
-    ) || q.ends_with(" too")
+    ) || contains(q, &["anything else", " walk you through ", " explain how ", " as a bonus"])
+        || (!scope_choice && (contains(q, &[" also ", " as well"]) || q.ends_with(" too")))
     {
         return false;
+    }
+    if scope_choice || asks_for_confirmation(q) || (q.starts_with("should ") && q.contains(" or "))
+    {
+        return true;
     }
     if starts(
         q,
@@ -136,38 +221,80 @@ fn direct_question(q: &str) -> bool {
             "is it okay if i ",
             "is it alright if i ",
             "do you want me to ",
+            "do you want the ",
+            "do you want it ",
+            "do you want them ",
+            "want it ",
+            "want them ",
             "want me to ",
             "would you like me to ",
             "would you prefer ",
+            "would you rather ",
             "do you prefer ",
             "how would you like ",
+            "how do you want ",
         ],
     ) {
         return true;
     }
     if let Some(rest) = q.strip_prefix("can you ").or_else(|| q.strip_prefix("could you ")) {
-        return starts(
-            rest.strip_prefix("please ").unwrap_or(rest),
-            &[
-                "confirm ",
-                "choose ",
-                "pick ",
-                "share ",
-                "provide ",
-                "paste ",
-                "send ",
-                "tell me ",
-                "let me know ",
-            ],
-        );
+        let rest = rest.strip_prefix("please ").unwrap_or(rest);
+        return rest == "clarify"
+            || starts(
+                rest,
+                &[
+                    "confirm ",
+                    "choose ",
+                    "pick ",
+                    "share ",
+                    "provide ",
+                    "describe ",
+                    "clarify ",
+                    "show me ",
+                    "paste ",
+                    "send ",
+                    "tell me ",
+                    "let me know ",
+                ],
+            );
     }
     if starts(q, &["which ", "what ", "what's ", "where ", "when ", "how "]) {
-        return contains(q, &[" should ", " or "])
+        return contains(q, &[" should ", " or ", " does your "])
+            || q.starts_with("where can i find ")
             || starts(q, &["which ", "what is the ", "what's the ", "where is ", "where's "])
             || (!q.starts_with("how ") && q.contains(" you "));
     }
-    q.starts_with("for ") && contains(q, &[", should i ", ", should we "])
+    q.starts_with("for ") && contains(q, &[", should i ", ", should we ", ", would you rather "])
+        || q.contains(", or would you rather ")
         || starts(q, &["do you want ", "your call: "]) && q.contains(" or ")
+}
+
+fn asks_for_confirmation(q: &str) -> bool {
+    matches!(q, "do you want both" | "do you want that")
+        || starts(
+            q,
+            &[
+                "are you happy with ",
+                "are you ok with ",
+                "are you okay with ",
+                "is that what you meant",
+                "is that what you had in mind",
+                "is that alright with you",
+            ],
+        )
+        || starts(q, &["does this ", "does that ", "does the "])
+            && contains(
+                q,
+                &[
+                    " what you want",
+                    " where you want ",
+                    " what you had in mind",
+                    " sound right",
+                    " feel right",
+                    " look right",
+                ],
+            )
+        || q.starts_with("do you have ") && q.contains(" in mind")
 }
 
 // Bare imperatives ("Paste this in the terminal") are often instructions.
@@ -176,8 +303,20 @@ fn asks_for_reply(words: &str) -> bool {
     let rest = words.strip_prefix("please ").unwrap_or(words);
     // "Pick one and I'll implement it" makes the next step conditional
     // on a reply. "Pick one from the menu" does not.
-    if starts(rest, &["pick ", "choose ", "confirm ", "send ", "give me ", "say ", "let me know "])
-        && contains(rest, &[" and i'll ", " and i can ", " and i will "])
+    if starts(
+        rest,
+        &[
+            "pick ",
+            "choose ",
+            "confirm ",
+            "approve ",
+            "reply with ",
+            "send ",
+            "give me ",
+            "say ",
+            "let me know ",
+        ],
+    ) && contains(rest, &[" and i'll ", " and i can ", " and i will ", " so i can "])
     {
         return true;
     }
@@ -201,6 +340,18 @@ fn asks_for_reply(words: &str) -> bool {
 }
 
 fn waiting(words: &str) -> bool {
+    if let Some((condition, action)) = words.split_once(", ")
+        && starts(action, &["i'll ", "i can ", "i will "])
+        && (matches!(condition, "with your go-ahead" | "with your approval" | "with your ok")
+            || condition.strip_prefix("once you ").is_some_and(|clause| {
+                matches!(
+                    clause.split_whitespace().next(),
+                    Some("approve" | "confirm" | "choose" | "decide")
+                )
+            }))
+    {
+        return true;
+    }
     if starts(words, &["i need you to ", "waiting for you to ", "i'm waiting for you to "])
         || starts(
             words,
@@ -227,6 +378,7 @@ fn waiting(words: &str) -> bool {
         "waiting for your ",
         "waiting on your ",
         "i need your ",
+        "i still need your ",
         "i'll need your ",
         "awaiting your ",
         "standing by for your ",

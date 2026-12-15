@@ -161,8 +161,11 @@ impl Action {
 impl Card {
     fn show_question(&mut self, question: &str) {
         self.message = question.to_owned();
-        if let Some(context) = self.context.strip_suffix(question) {
-            self.context = context.trim_end().to_owned();
+        if let Some((before, after)) = self.context.rsplit_once(question) {
+            // Put the recommendation next to the question even if the
+            // earlier explanation is longer than the two-line preview.
+            self.context = [after.trim(), before.trim()]
+                .into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         }
     }
 
