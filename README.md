@@ -20,6 +20,21 @@ git clone https://github.com/murtaghj/ridge.git
 cd ridge
 ```
 
+### Versions and updates
+
+Run `ridge --version` to see the installed version. Ridge uses
+[Semantic Versioning](https://semver.org/). Release tags have a `v` prefix,
+such as `v0.1.0`. The first series is a beta. Each tag identifies a tested
+source revision. Builds from `main` may also include unreleased changes.
+
+For a source build, fetch tags with `git fetch origin --tags`, check out
+the desired version with `git switch --detach v0.1.0` (substitute the tag
+you want), then follow the build instructions below. Finish running jobs
+and quit Ridge before replacing the app. Reopening a tab can resume a
+conversation, but it cannot keep a live process running across a restart.
+
+See [Making a release](docs/releases.md) for the version and tagging process.
+
 ### macOS
 
 Install the Xcode Command Line Tools if needed. To build the app with
