@@ -24,6 +24,7 @@ pub mod sessions;
 pub mod osc;
 pub mod program_status;
 pub mod status;
+mod suggestions;
 #[cfg(unix)]
 pub(crate) mod storage;
 #[cfg(unix)]

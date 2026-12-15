@@ -72,6 +72,146 @@ fn explicit_decisions_only_and_multiple_markdown_bullets() {
 }
 
 #[test]
+fn suggestions_are_for_direct_closing_requests_only() {
+    for question in [
+        "Should I go ahead and deploy this?",
+        "Which approach would you prefer?",
+        "Which of these should I keep?",
+        "Would you like me to fix the remaining tests?",
+        "Do you want me to run `cargo test`?",
+        "Could you confirm the release date?",
+        "I’ll wait for your confirmation.",
+        "I'll wait for your approval before publishing.",
+        "Waiting for your input",
+    ] {
+        for intro in ["", "Both checks passed. ", "Build complete.\n\n"] {
+            let text = format!("{intro}{question}");
+            let info = Summary::capture(&text);
+            assert_eq!(info.suggestion.as_deref(), Some(question), "{text:?}");
+            assert!(info.decisions.is_empty());
+        }
+    }
+    for message in [
+        "Tests passed.", "Should I deploy? No, the rollout has been cancelled.",
+        "What caused the failure? It was a timeout.", "Should I deploy?\nI already did.",
+        "Can I help with anything else?", "Would you like me to also update the docs?",
+        "Let me know if you want me to continue.", "I won't wait for your confirmation.",
+        "I’ll wait for your confirmation unless you say otherwise.",
+        "The user asked “Should I deploy?”", "> Should I deploy?", "    Should I deploy?",
+        "`Should I deploy?`", "```text\nShould I deploy?\n```", "~~~\nShould I deploy?",
+        "Example:\nShould I deploy?", "Prompt:\n- Should I deploy?",
+        "Should I have caught this earlier?", "Should we have spotted the bug?",
+        "Do you want tests? Should I open a PR?", "1. Should we keep A?\n2. Should we switch to B?",
+        "The installer will ask:\nShould I overwrite existing files?",
+        "The CLI asks:\nShould I overwrite existing files?",
+        "DECISION: Choose a target.\nShould I deploy?",
+        "## Open decisions\n- Should I deploy?",
+        "Why would anyone ask me that?", "Should I deploy the example?\n```\nOK\n```",
+    ] {
+        assert_eq!(Summary::capture(message).suggestion, None, "{message:?}");
+    }
+}
+
+#[test]
+fn claude_compaction_keeps_the_closing_request_but_limits_its_context() {
+    let q = "Should I deploy the preview?";
+    let input = serde_json::json!({"hook_event_name":"Stop","session_id":"alpha",
+        "last_assistant_message":format!("{}\n\n**{q}**", "長".repeat(20_000))});
+    let compact = hooks::compact(&input.to_string()).unwrap();
+    assert!(compact.len() < 4500);
+    let Some(HookSignal::Summary(summary)) = hooks::signal_from_hook(&compact) else { panic!() };
+    assert_eq!(summary.suggestion.as_deref(), Some(q));
+    assert_eq!(summary.text.chars().count(), 1200);
+    assert!(summary.text.ends_with(q));
+    let existing = serde_json::json!({"ridge_summary":{"text":"Original", "decisions":[]}});
+    assert_eq!(Summary::from_stop(&existing).unwrap().suggestion, None);
+}
+
+#[test]
+fn suggestions_are_transient_and_dismissal_is_per_message() {
+    let mut inbox = Inbox::default();
+    let message = "The build passed. Should I deploy this?";
+    let status = claude(message);
+    let rows = [row(&status)];
+    inbox.sync(&rows);
+    let first = view(&inbox, &rows, View::All);
+    let card = first.selected_entry().unwrap();
+    assert_eq!(cards(&first), 1);
+    assert!(card.suggested && card.record.is_none());
+    assert_eq!(card.label(), "Suggested decision");
+    assert_eq!(card.message, "Should I deploy this?");
+    assert_eq!(card.context, "The build passed.");
+    assert_eq!(inbox.attention(), 0);
+    assert_eq!(ridge::agent::board::waiting_count(&rows), 0);
+    assert_eq!(cards(&view(&inbox, &rows, View::Decisions)), 0);
+    for width in [260., 320., 390., 460., 1080.] {
+        let layout = first.layout(LogicalSize::new(width, 700.), width);
+        let rect = layout.items[first.selected.unwrap()];
+        let actions = card.actions(rect);
+        for action in [Action::Draft, Action::Pin, Action::Dismiss] {
+            assert!(actions.iter().any(|(a, _)| *a == action), "{width} {action:?}");
+        }
+        assert!(actions.iter().all(|(_, r)| r.right() <= rect.right()));
+    }
+    let pane = card.pane.unwrap();
+    let ticket = card.update.unwrap();
+    inbox.dismiss_suggestion(pane, ticket);
+    inbox.sync(&rows);
+    let after = view(&inbox, &rows, View::All);
+    let plain = after.selected_entry().unwrap();
+    assert!(!plain.suggested);
+    assert_eq!(plain.message, message);
+    assert_eq!(card.stamp(), plain.stamp());
+    assert!(inbox.records().is_empty());
+    let rows = [row(&claude(message))];
+    inbox.sync(&rows);
+    inbox.dismiss_suggestion(pane, ticket);
+    assert!(view(&inbox, &rows, View::All).selected_entry().unwrap().suggested);
+}
+
+#[test]
+fn a_new_turn_retires_even_an_undismissed_suggestion_and_preserves_real_requests() {
+    let mut inbox = Inbox::default();
+    let mut status = claude("Should I deploy this?");
+    inbox.sync(&[row(&status)]);
+    assert!(view(&inbox, &[row(&status)], View::All).selected_entry().unwrap().suggested);
+    status.on_hook(Instant::now(), HookSignal::Working);
+    assert_eq!(cards(&view(&inbox, &[row(&status)], View::All)), 0);
+    status.on_interrupt();
+    assert!(!view(&inbox, &[row(&status)], View::All).selected_entry().unwrap().suggested);
+    status.on_claude_permission(Instant::now(), "Allow?".into(), Some("Bash: echo hi".into()), None);
+    let rows = [row(&status)];
+    let menu = view(&inbox, &rows, View::All);
+    assert_eq!(cards(&menu), 0);
+    assert!(matches!(&menu.items[1], ListItem::Row(r) if r.answerable));
+    assert_eq!(ridge::agent::board::waiting_count(&rows), 1);
+    assert!(inbox.records().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn pinning_a_suggestion_saves_only_the_request_and_resolution_doesnt_revive_it() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mut inbox = Inbox::open(home.path());
+    let rows = [row(&claude("Private build details. Should I deploy?"))];
+    inbox.sync(&rows);
+    assert!(Inbox::open(home.path()).records().is_empty());
+    let menu = view(&inbox, &rows, View::All);
+    let card = menu.selected_entry().unwrap();
+    inbox.pin_from(&card.session, &card.title, &card.message, card.pane.zip(card.update));
+    let pinned = view(&inbox, &rows, View::All);
+    assert_eq!(cards(&pinned), 1);
+    assert_eq!(inbox.attention(), 1);
+    assert_eq!(pinned.selected_entry().unwrap().context, "Private build details.");
+    let reopened = Inbox::open(home.path());
+    let record = &reopened.records()[0];
+    assert_eq!(record.text, "Should I deploy?");
+    assert!(inbox.edit(record.id, record.version, Change::Close, "Later"));
+    assert!(!view(&inbox, &rows, View::All).selected_entry().unwrap().suggested);
+    assert_eq!(inbox.attention(), 0);
+}
+
+#[test]
 fn decision_survives_work_and_does_not_take_over_a_permission() {
     let mut status = claude("DECISION: Keep legacy login?");
     let mut inbox = Inbox::default();

@@ -29,6 +29,9 @@ pub fn now() -> u64 {
 pub struct Summary {
     pub text: String,
     pub decisions: Vec<String>,
+    /// An inferred request for input. Only an explicit pin saves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
     pub tasks: Option<usize>,
     pub schedules: Option<usize>,
 }
@@ -92,8 +95,24 @@ impl Summary {
                 break;
             }
         }
+        // Capture the request before compaction. Keep the complete question
+        // within the same preview budget even after a very long explanation.
+        let (text, suggestion) = if decisions.is_empty() && !fence
+            && let Some((before, request)) = super::suggestions::closing_request(message)
+        {
+            let question = plain(request, 400);
+            let mut text = plain(before, 1199 - question.chars().count());
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&question);
+            (text, Some(question))
+        } else {
+            (plain(message, 1200), None)
+        };
         Self {
-            text: plain(message, 1200),
+            text,
+            suggestion,
             decisions,
             ..Default::default()
         }
@@ -123,6 +142,10 @@ impl Summary {
             *question = plain(question, 400);
         }
         self.decisions.retain(|q| !q.is_empty());
+        self.suggestion = self.suggestion.take().map(|q| plain(&q, 400)).filter(|q| {
+            self.decisions.is_empty() && self.text.ends_with(q.as_str())
+                && super::suggestions::is_request(q)
+        });
     }
 }
 
@@ -334,7 +357,7 @@ enum Store {
 pub struct Inbox {
     log: Log,
     store: Store,
-    seen: HashMap<PaneId, u64>,
+    seen: HashMap<PaneId, ObservedTurn>,
     origins: HashMap<PaneId, (u64, Project)>,
     pending: VecDeque<Observation>,
     retry: super::persistence::SaveTimer,
@@ -342,6 +365,12 @@ pub struct Inbox {
     pub overflow: bool,
     pub memory_error: Option<&'static str>,
     pub deliveries: HashMap<u64, Delivery>,
+}
+
+/// Shared by windows for one turn. No dismissal data goes into the log.
+struct ObservedTurn {
+    id: u64,
+    dismissed: bool,
 }
 
 struct Observation {
@@ -553,6 +582,18 @@ impl Inbox {
         self.pin_from(session, title, text, None);
     }
 
+    pub fn dismiss_suggestion(&mut self, pane: PaneId, update: u64) {
+        if let Some(turn) = self.seen.get_mut(&pane)
+            && turn.id == update
+        {
+            turn.dismissed = true;
+        }
+    }
+
+    pub fn suggestion_dismissed(&self, pane: PaneId, update: u64) -> bool {
+        self.seen.get(&pane).is_some_and(|turn| turn.id == update && turn.dismissed)
+    }
+
     pub fn pin_from(
         &mut self,
         session: &str,
@@ -566,10 +607,12 @@ impl Inbox {
                 .filter(|(t, _)| *t == turn)
                 .map(|(_, p)| p.clone())
         });
-        self.change(|log| {
+        if self.change(|log| {
             log.add(Kind::Decision, session, title, text, project);
             true
-        });
+        }) && let Some((pane, update)) = source {
+            self.dismiss_suggestion(pane, update);
+        }
     }
 
     pub fn observe(&mut self, row: &AgentRow) {
@@ -580,9 +623,10 @@ impl Inbox {
         let Some(update) = &row.source.update else {
             return;
         };
-        if self.seen.insert(row.pane, update.id) == Some(update.id) {
+        if self.seen.get(&row.pane).is_some_and(|turn| turn.id == update.id) {
             return;
         }
+        self.seen.insert(row.pane, ObservedTurn { id: update.id, dismissed: false });
         self.origins.remove(&row.pane);
         if let Some(p) = &project {
             self.origins.insert(row.pane, (update.id, p.clone()));

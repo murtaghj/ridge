@@ -883,6 +883,7 @@ pub fn draw_needs_you(
                     Some(r) if r.outcome.is_some() || r.acknowledged.is_some() => palette::title(),
                     Some(r) if r.kind == Kind::Incident => palette::failed(),
                     Some(_) => Rgba::from_hex(0xc0a3ff),
+                    None if card.suggested => palette::working(),
                     None => palette::done(),
                 };
                 frame.rects.push(rounded(*rect, if menu.selected == Some(i) { palette::row_selected() } else { palette::row() }, L::CARD_RADIUS));
@@ -905,7 +906,7 @@ pub fn draw_needs_you(
                     let (ink, weight) = if k >= card.subject_lines {
                         (palette::card_body(), 400)
                     } else {
-                        (palette::active_title(), if card.record.is_some() { 500 } else { 400 })
+                        (palette::active_title(), if card.record.is_some() || card.suggested { 500 } else { 400 })
                     };
                     line(cache, s, &[run(text, ink, weight)], px, x, rect.y + 53.0 + 21.0 * k as f32, right, &mut frame.glyphs);
                 }

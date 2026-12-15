@@ -695,6 +695,31 @@ mod tests {
     }
 
     #[test]
+    fn suggestion_uses_only_the_last_final_message_of_a_completed_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut router, listener) = setup(dir.path());
+        listener.set_nonblocking(true).unwrap();
+        read(&listener);
+        router.server(r#"{"method":"turn/started","params":{"threadId":"first","turn":{"id":"one"}}}"#);
+        read(&listener);
+        for (phase, text) in [
+            ("final_answer", "Should I publish?"),
+            ("final_answer", "Both options work. Which approach would you prefer?"),
+            ("commentary", "Should I ignore this?"),
+        ] {
+            let item = json!({"type":"agentMessage","text":text,"phase":phase});
+            let params = json!({"threadId":"first","turnId":"one","item":item});
+            router.server(&json!({"method":"item/completed","params":params}).to_string());
+        }
+        router.server(r#"{"method":"turn/completed","params":{"threadId":"first","turn":{"id":"one","status":"completed"}}}"#);
+        let (wire, _) = read(&listener);
+        let (_, report) = crate::agent::codex::Report::decode(&wire).unwrap();
+        let Event::Summary { info, .. } = report.event else { panic!() };
+        assert_eq!(info.suggestion.as_deref(), Some("Which approach would you prefer?"));
+        assert!(info.decisions.is_empty());
+    }
+
+    #[test]
     fn memory_only_intercepts_our_registered_tool_and_rejects_wrong_turns() {
         let dir = tempfile::tempdir().unwrap();
         let (mut r, listener) = setup(dir.path());

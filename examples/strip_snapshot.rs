@@ -8,7 +8,7 @@
 //! `working` as the last argument shows agents working in the strip alone.
 //! `RIDGE_SNAPSHOT_TIP=tab:N|count|cup` shows that thing's tooltip.
 //! `RIDGE_SNAPSHOT_BUDGET=1` adds a simulated Claude monthly budget to the agents view.
-//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents` shows the agent inbox.
+//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents|suggestions` shows the agent inbox.
 //! `RIDGE_SNAPSHOT_WAITING=N` sets the badge count. `RIDGE_SNAPSHOT_PINNED=1` pins the cup.
 
 use std::fs::File;
@@ -43,7 +43,10 @@ fn main() {
     let working = args.last().is_some_and(|a| a == "working");
     let mixed = agents && std::env::var("RIDGE_SNAPSHOT_ASK").as_deref() == Ok("codex");
     let inbox_fixture = agents && std::env::var_os("RIDGE_SNAPSHOT_INBOX").is_some();
-    let names: &[(&str, &str)] = if inbox_fixture {
+    let suggestions = agents && std::env::var("RIDGE_SNAPSHOT_INBOX").as_deref() == Ok("suggestions");
+    let names: &[(&str, &str)] = if suggestions {
+        &[("codex", "release"), ("claude", "layout")]
+    } else if inbox_fixture {
         &[("claude","auth"), ("codex","payments"), ("codex","api"), ("claude","ridge")]
     } else if mixed {
         &[("claude", "login"), ("codex", "ridge"), ("codex", "api"), ("claude", "ridge")]
@@ -95,7 +98,7 @@ fn main() {
         Vec::new()
     };
     let hidden = if folded { 0b1110 } else { 0 };
-    let waiting = std::env::var("RIDGE_SNAPSHOT_WAITING").ok().and_then(|n| n.parse().ok()).unwrap_or(if agents { 2 } else { 0 });
+    let waiting = std::env::var("RIDGE_SNAPSHOT_WAITING").ok().and_then(|n| n.parse().ok()).unwrap_or(if agents && !suggestions { 2 } else { 0 });
     let platform = if std::env::var("RIDGE_SNAPSHOT_LINUX").is_ok() { Platform::Linux } else { Platform::current() };
     let layout = layout_strip(width, n, active, hovered_tab, platform, ridge::chrome::strip::StripExtras { fullscreen: false, waiting, hidden, pills: { let mut p = ridge::chrome::strip::Pills::default(); if let Some(m) = marks.first() { p.push(0, ridge::chrome::strip::chip_width(m)); } p } });
     use ridge::chrome::draw::{TabIcon, tab_icon};
@@ -104,6 +107,7 @@ fn main() {
     let icons: Vec<TabIcon> = if inbox_fixture {
         (0..n).map(|i| {
             let (state, mark) = match i {
+                _ if suggestions => (Status::Waiting, Mark::Done),
                 1 => (Status::Waiting, Mark::Failed),
                 3 => (Status::Working, Mark::Asking),
                 _ => (Status::Waiting, Mark::Done),
@@ -296,7 +300,18 @@ fn main() {
                 Some(Update::new(Summary::capture("The checkout tests passed. I left the release branch untouched."), false));
             latest.source.can_reply = true;
             let mut rows = vec![failure, decision, latest, rows.last().unwrap().clone()];
-            if view == "approval" {
+            if suggestions {
+                rows = [
+                    ("codex — release", "The local preview is ready. Desktop and mobile checks passed.\nShould I go ahead and deploy this?"),
+                    ("claude — layout", "Both layouts passed the accessibility review. Which approach would you prefer?"),
+                ].into_iter().enumerate().map(|(i, (title, message))| {
+                    let mut r = row(i as u64 + 1, title, "", Status::Waiting, 0, None);
+                    r.mark = Mark::Done;
+                    r.source.update = Some(Update::new(Summary::capture(message), false));
+                    r.source.can_reply = i == 0;
+                    r
+                }).collect();
+            } else if view == "approval" {
                 rows.push(row(
                     1,
                     "claude — login",
@@ -314,7 +329,9 @@ fn main() {
                 _ => View::All,
             };
             let mut items = inbox::items(&rows, &inbox);
-            items.push(menu.items.pop().unwrap());
+            if !suggestions {
+                items.push(menu.items.pop().unwrap());
+            }
             let items = menu.filtered(items);
             menu.set_items(items);
             if view == "editor" {

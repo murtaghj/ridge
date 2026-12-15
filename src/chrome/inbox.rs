@@ -108,6 +108,7 @@ pub struct Card {
     pub at: u64,
     pub update: Option<u64>,
     pub direct: bool,
+    pub suggested: bool,
     pub background: String,
     pub lines: Vec<String>,
     pub subject_lines: usize,
@@ -119,6 +120,7 @@ pub enum Action {
     Open,
     Draft,
     Pin,
+    Dismiss,
     Acknowledge,
     Resolve,
     Record,
@@ -138,6 +140,7 @@ impl Action {
         match self {
             Self::Draft => "Draft reply",
             Self::Pin => "Pin decision",
+            Self::Dismiss => "Dismiss",
             Self::Open => "Open tab",
             Self::Reply => "Reply",
             Self::Record => "Record answer",
@@ -156,6 +159,13 @@ impl Action {
 }
 
 impl Card {
+    fn show_question(&mut self, question: &str) {
+        self.message = question.to_owned();
+        if let Some(context) = self.context.strip_suffix(question) {
+            self.context = context.trim_end().to_owned();
+        }
+    }
+
     pub fn stamp(&self) -> ((bool, u64), u64) {
         if self.record.is_none()
             && let Some((rev, edit)) = &self.memory
@@ -208,6 +218,7 @@ impl Card {
                 Some((_, Edit::Global(_))) => "All projects",
                 Some((_, Edit::Project(..))) => "This project",
                 Some(_) => "Kept decision",
+                None if self.suggested => "Suggested decision",
                 None => "Idle",
             }
             .into();
@@ -268,10 +279,14 @@ impl Card {
                 buttons.push(if r.is_some() { Record } else { Pin });
             }
         }
-        if self.pane.is_some() {
+        // Enter also opens the tab. Keep Dismiss available on narrow cards.
+        if self.pane.is_some() && (!self.suggested || rect.w >= 286.0) {
             buttons.push(Open);
         }
-        let compact = rect.w < 370.0;
+        if self.suggested {
+            buttons.push(Dismiss);
+        }
+        let compact = rect.w < if self.suggested { 452.0 } else { 370.0 };
         let mut x = rect.x + if compact { 8.0 } else { 18.0 };
         let mut out = Vec::new();
         let count = buttons.len() as f32;
@@ -362,7 +377,9 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
         let row = live_by_key.get(&record.session).copied().flatten();
         let linked = row.filter(|r| {
             r.source.update.as_ref().is_some_and(|u| {
-                !u.failure && (u.summary.decisions.contains(&record.text) || u.summary.text == record.text)
+                !u.failure && (u.summary.decisions.contains(&record.text)
+                    || u.summary.text == record.text
+                    || u.summary.suggestion.as_ref() == Some(&record.text))
             }) && record.kind == Kind::Decision
                 && record.outcome.is_none()
         });
@@ -389,6 +406,8 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
         card.message = record.text.clone();
         if let Some(note) = &record.outcome {
             card.context = format!("→  {note}");
+        } else if linked.and_then(|r| r.source.update.as_ref()).and_then(|u| u.summary.suggestion.as_ref()) == Some(&record.text) {
+            card.show_question(&record.text);
         } else {
             for label in ["DECISION: ", "Decision: ", "Open decision: "] {
                 if let Some(rest) = card.context.strip_suffix(&format!("{label}{}", card.message)) {
@@ -407,7 +426,17 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
             if row.mark == Mark::Done || row.status == Status::Idle {
                 if !covered.contains(&row.pane) && !update.failure {
                     let mut card = from_row(Some(row));
-                    card.message = std::mem::take(&mut card.context);
+                    // An interrupted or timed-out later turn can leave the
+                    // previous preview in Idle. Its question has expired.
+                    if row.mark == Mark::Done
+                        && let Some(question) = &update.summary.suggestion
+                        && !inbox.suggestion_dismissed(row.pane, update.id)
+                    {
+                        card.suggested = true;
+                        card.show_question(question);
+                    } else {
+                        card.message = std::mem::take(&mut card.context);
+                    }
                     if card.message.is_empty() {
                         card.message = "Turn ended".into();
                     }
@@ -446,6 +475,7 @@ fn from_row(row: Option<&AgentRow>) -> Card {
         at: update.map_or(0, |u| u.at),
         update: update.map(|u| u.id),
         direct: row.is_some_and(|r| r.source.can_reply),
+        suggested: false,
         background: String::new(),
         lines: vec![],
         subject_lines: 0,
@@ -501,7 +531,9 @@ pub fn filtered(mut items: Vec<ListItem>, view: View, last: &LastLook, changes: 
         .iter()
         .position(|i| matches!(i,ListItem::Entry(c) if c.record.is_none()))
         .unwrap_or(cards.len());
-    let latest = cards.split_off(split);
+    let mut latest = cards.split_off(split);
+    // A hint belongs to the same preview, below actual requests and records.
+    latest.sort_by_key(|item| !matches!(item, ListItem::Entry(c) if c.suggested));
     rows.extend(cards);
     if !latest.is_empty() {
         rows.push(ListItem::Header("LATEST MESSAGES"));

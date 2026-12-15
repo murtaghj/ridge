@@ -161,7 +161,20 @@ Stop hook can also report counts of background tasks and scheduled jobs.
 The time beside the count tells you when Claude checked. If Claude omits
 the counts, Ridge leaves them out. A task may have stopped since then.
 
-Use **Pin decision** on a message to keep it open. For automatic capture,
+Under **Latest messages**, Ridge can highlight a direct closing question
+such as “Should I go ahead and deploy this?” or a statement such as
+“I'll wait for your confirmation.” A **Suggested decision** is a hint on
+the message. It leaves the badge unchanged and never grants permission.
+Ridge checks the final sentence locally using English rules. It can miss
+questions and occasionally highlight a casual offer.
+
+**Dismiss** returns that message to a plain preview. **Pin decision**
+keeps the highlighted request in Decisions, without saving the surrounding
+preview. Reading or dismissing a suggestion leaves the agent untouched.
+Suggestions expire when a new turn starts. A reply always starts with a
+blank draft.
+
+Use **Pin decision** on an ordinary preview to keep the message. For automatic capture,
 ask the agent to finish with a line like the following, or a Markdown
 list under **Open decisions**.
 
