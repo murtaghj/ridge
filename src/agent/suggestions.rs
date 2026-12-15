@@ -180,6 +180,13 @@ fn contains(text: &str, phrases: &[&str]) -> bool {
 }
 
 fn direct_question(q: &str) -> bool {
+    // A constraint can precede the request. Apply the same checks for
+    // casual offers to both standalone and qualified questions.
+    let q = q
+        .rsplit_once(", but ")
+        .map(|(_, clause)| clause)
+        .filter(|clause| starts(clause, &["may i ", "can i "]))
+        .unwrap_or(q);
     // In "A only, or B too?" the extra scope is the choice itself.
     let scope_choice = q.contains(" only, or ") || q.contains(" only or ");
     if starts(
@@ -188,10 +195,14 @@ fn direct_question(q: &str) -> bool {
             "should i have ",
             "should we have ",
             "can i help ",
+            "may i help ",
+            "what else can i help ",
             "can i do anything ",
             "can i suggest ",
         ],
-    ) || contains(q, &["anything else", " walk you through ", " explain how ", " as a bonus"])
+    ) || q.ends_with(" ask you something else")
+        || q.ends_with(" ask something else")
+        || contains(q, &["anything else", " walk you through ", " explain how ", " as a bonus"])
         || (!scope_choice && (contains(q, &[" also ", " as well"]) || q.ends_with(" too")))
     {
         return false;
@@ -209,6 +220,8 @@ fn direct_question(q: &str) -> bool {
             "shall we ",
             "can i ",
             "may i ",
+            "am i allowed to ",
+            "do you approve ",
             "do i have your approval ",
             "do i have your go-ahead ",
             "is it ok to ",
