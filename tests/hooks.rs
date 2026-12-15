@@ -33,8 +33,8 @@ type Ask = (PaneId, String, Option<ridge::agent::hooks::Lasting>, Option<String>
 fn next_ask(rx: &Receiver<UserEvent>) -> Option<Ask> {
     loop {
         match rx.recv_timeout(Duration::from_secs(3)).ok()? {
-            UserEvent::Pane { id, event: PaneEvent::HookAsk { message, always, session, reply, .. } } => {
-                return Some((id, message, always, session, reply));
+            UserEvent::Pane { id, event: PaneEvent::HookAsk { message, always, context, reply, .. } } => {
+                return Some((id, message, always, context.id, reply));
             },
             _ => continue,
         }
@@ -292,10 +292,11 @@ fn monthly_budget_is_personal_and_resumed_sessions_only_contribute_new_costs() {
         cmd.stdin.take().unwrap().write_all(data.to_string().as_bytes()).unwrap();
         let out = cmd.wait_with_output().unwrap();
         assert!(out.status.success() && out.stdout.is_empty());
-        let Ok(UserEvent::Pane { event: PaneEvent::HookUsage(usage), .. }) = rx.recv_timeout(Duration::from_secs(3)) else {
+        let Ok(UserEvent::Pane { event: PaneEvent::HookUsage(usage, context), .. }) = rx.recv_timeout(Duration::from_secs(3)) else {
             panic!("missing status line report");
         };
-        usage
+        assert_eq!(context.id.as_deref(), Some(id));
+        *usage
     };
     let first = report("first", 30.0, "");
     report("first", 40.0, "");

@@ -63,7 +63,7 @@ pub enum PaneEvent {
     Program(crate::agent::program_status::Report),
     /// The agent's own hooks reported (see `agent::hooks`): what, and for
     /// which of its sessions.
-    Hook(crate::agent::hooks::HookSignal, Option<String>),
+    Hook(crate::agent::hooks::HookSignal, crate::agent::hooks::HookContext),
     /// The agent asks permission and its hook waits on `reply` for the
     /// answer: what it said, what "always" would cover, its session.
     /// A program in the pane named its tab, or took the name away.
@@ -76,13 +76,13 @@ pub enum PaneEvent {
         detail: Option<String>,
         always: Option<crate::agent::hooks::Lasting>,
         choices: Vec<crate::agent::hooks::Question>,
-        session: Option<String>,
+        context: crate::agent::hooks::HookContext,
         /// Only the list can answer it (`ridge ask`): never handed back.
         keep: bool,
         reply: Reply,
     },
     /// The agent said what it has used (context, cost, plan limits).
-    HookUsage(crate::agent::usage::Usage),
+    HookUsage(Box<crate::agent::usage::Usage>, crate::agent::hooks::HookContext),
     #[cfg(unix)]
     Decisions(crate::agent::memory_peer::Peer, Option<String>, Reply),
     #[cfg(unix)]

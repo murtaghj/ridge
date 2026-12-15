@@ -93,7 +93,15 @@ fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn process_args(pid: i32) -> Option<Vec<String>> {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    Some(raw.split(|&b| b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+    Some(proc_cmdline(&raw))
+}
+
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn proc_cmdline(raw: &[u8]) -> Vec<String> {
+    // Only the final NUL terminates the list. Empty arguments are significant.
+    if raw.is_empty() { return Vec::new(); }
+    raw.strip_suffix(&[0]).unwrap_or(raw).split(|&b| b == 0)
+        .map(|a| String::from_utf8_lossy(a).into_owned()).collect()
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -211,6 +219,12 @@ mod tests {
         assert_eq!(title.to_string(), "zsh — api · login-fix");
         // An agent's title keeps it.
         assert_eq!(display_title(&title, Some("claude"), false, None).to_string(), "claude — api · login-fix");
+    }
+
+    #[test]
+    fn proc_cmdline_preserves_an_explicit_empty_tool_list() {
+        assert_eq!(proc_cmdline(b"claude\0--tools\0\0"), ["claude", "--tools", ""]);
+        assert!(proc_cmdline(b"").is_empty());
     }
 
     #[test]

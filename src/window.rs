@@ -306,8 +306,8 @@ pub struct TermWindow {
     cwds: HashMap<PaneId, PathBuf>,
     /// Each tab's foreground program, when it isn't the shell.
     commands: HashMap<PaneId, Vec<String>>,
-    /// Closed tabs' places and folders, for Reopen.
-    closed: crate::tabs::Closed<(Option<PathBuf>, Option<String>)>,
+    /// Closed tabs' places, folders and Claude conversations, for Reopen.
+    closed: crate::tabs::Closed<TabSnap>,
     drag: DragMachine,
     detach: Detaching,
     /// Latest position requested by a drag in this event batch.
@@ -1970,10 +1970,17 @@ impl TermWindow {
         let active = i == self.tabs.active();
         // A quiet agent can start after the last output-driven title poll.
         // Use its first hook as a cue to check the foreground process.
-        if matches!(&event, PaneEvent::Program(_) | PaneEvent::HookUsage(_) | PaneEvent::Hook(_, Some(_)) | PaneEvent::HookAsk { session: Some(_), .. })
+        let context = match &event {
+            PaneEvent::Hook(_, context) | PaneEvent::HookUsage(_, context) | PaneEvent::HookAsk { context, .. } => Some(context),
+            _ => None,
+        };
+        if (matches!(&event, PaneEvent::Program(_) | PaneEvent::HookUsage(..)) || context.is_some_and(|c| c.id.is_some()))
             && self.tabs.get(i).is_some_and(|p| p.status().agent().is_none())
         {
             self.poll_title(id, &app.home);
+        }
+        if let Some(context) = context && let Some(pane) = self.tabs.get_mut(i) {
+            pane.status_mut().observe_claude(context);
         }
         match event {
             #[cfg(unix)]
@@ -2073,9 +2080,9 @@ impl TermWindow {
                 self.window.request_redraw();
                 return self.began_waiting(i, started);
             },
-            PaneEvent::HookUsage(usage) => {
+            PaneEvent::HookUsage(usage, _) => {
                 if let Some(pane) = self.tabs.get_mut(i).filter(|p| p.status().agent() == Some("claude")) {
-                    pane.status_mut().set_usage(usage);
+                    pane.status_mut().set_usage(*usage);
                     self.window.request_redraw();
                 }
             },
@@ -2084,7 +2091,8 @@ impl TermWindow {
                     pane.status_mut().set_tool(tool);
                 }
             },
-            PaneEvent::HookAsk { message, detail, always, choices, session, keep, reply } => {
+            PaneEvent::HookAsk { message, detail, always, choices, context, keep, reply } => {
+                let session = context.id;
                 let in_view = claude_picker_visible(self.focused, self.tabs.active() == i, self.needs_you_open());
                 log::info!("ask: pane {i} questions {} in_view {in_view} focused {} active {}", choices.len(), self.focused, self.tabs.active());
                 let now = Instant::now();
@@ -2123,7 +2131,8 @@ impl TermWindow {
                 status.attach_reply(reply);
                 return self.began_waiting(i, started);
             },
-            PaneEvent::Hook(signal, session) => {
+            PaneEvent::Hook(signal, context) => {
+                let session = context.id;
                 log::debug!("hook: pane {i} {:?}", std::mem::discriminant(&signal));
                 let now = Instant::now();
                 let started = self.tabs.get_mut(i).is_some_and(|p| p.status_mut().on_hook_from(now, session.as_deref(), signal));
@@ -2213,15 +2222,12 @@ impl TermWindow {
         pane.status().session_cwd().map(PathBuf::from).or_else(|| pane.foreground().and_then(|fg| fg.cwd))
     }
 
-    /// Bring back the last closed tab: a new shell in its folder, where it was.
+    /// Bring back the last closed tab in its original place.
     fn reopen_tab(&mut self, app: &mut AppCtx) {
-        let Some((i, (cwd, name))) = self.closed.pop(self.tabs.len()) else { return };
-        match Pane::spawn(self.grid(), app.proxy.clone(), None, cwd.as_deref()) {
+        let Some((i, tab)) = self.closed.pop(self.tabs.len()) else { return };
+        match Pane::spawn(self.grid(), app.proxy.clone(), None, tab.cwd.as_deref()) {
             Ok(pane) => {
-                // The name it was given comes back with it.
-                if let Some(name) = name {
-                    self.names.insert(pane.id(), name);
-                }
+                self.restore_pane(&pane, &tab, None);
                 self.change_tabs(app, |t| t.insert(i, pane));
                 if let Some(id) = self.tabs.get(i).map(Pane::id) {
                     self.poll_title(id, &app.home);
@@ -2415,26 +2421,26 @@ impl TermWindow {
         true
     }
 
+    fn tab_snapshot(&self, pane: &Pane) -> TabSnap {
+        let status = pane.status();
+        let cwd = status.session_cwd().map(PathBuf::from).or_else(|| self.cwds.get(&pane.id()).cloned());
+        let agent = status.agent().zip(cwd.clone()).map(|(agent, cwd)| {
+            let argv = self.commands.get(&pane.id()).map(Vec::as_slice).unwrap_or_default();
+            let (session, mode) = status.restore_session();
+            let mut saved = SavedSession::capture(agent, session, cwd, argv);
+            saved.claude = saved.claude.with_reported_mode(mode);
+            saved
+        });
+        // Never save raw agent arguments, even if its folder was unavailable.
+        let command = if status.agent().is_none() { self.commands.get(&pane.id()).cloned() } else { None };
+        // An agent's own title is what it says it is doing.
+        let title = status.agent().and(status.session_title().or_else(|| pane.osc_title())).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        TabSnap { cwd, agent, command, id: Some(pane.id().0), title, name: self.names.get(&pane.id()).cloned() }
+    }
+
     /// This window's tabs as they are now.
     pub fn snapshot(&self) -> WindowSnap {
-        let tabs = self
-            .tabs
-            .iter()
-            .map(|pane| {
-                let status = pane.status();
-                let cwd = status.session_cwd().map(PathBuf::from).or_else(|| self.cwds.get(&pane.id()).cloned());
-                let agent = status.agent().zip(cwd.clone()).map(|(agent, cwd)| SavedSession {
-                    agent: agent.to_string(),
-                    session: status.session().map(str::to_string),
-                    cwd,
-                });
-                // Otherwise, whatever else was running there.
-                let command = if agent.is_none() { self.commands.get(&pane.id()).cloned() } else { None };
-                // An agent's own title is what it says it is doing.
-                let title = status.agent().and(status.session_title().or_else(|| pane.osc_title())).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-                TabSnap { cwd, agent, command, id: Some(pane.id().0), title, name: self.names.get(&pane.id()).cloned() }
-            })
-            .collect();
+        let tabs = self.tabs.iter().map(|pane| self.tab_snapshot(pane)).collect();
         let size = self.window.inner_size();
         let frame = self.window.outer_position().ok().map(|at| WindowFrame { x: at.x, y: at.y, w: size.width, h: size.height });
         WindowSnap { tabs, active: self.tabs.active(), frame }
@@ -2462,6 +2468,30 @@ impl TermWindow {
         self.tabs.len() == 1 && self.tabs.active_item().runs_only_shell()
     }
 
+    fn restore_pane(&mut self, pane: &Pane, tab: &TabSnap, scrollback: Option<&str>) {
+        if let Some(name) = tab.name.clone() {
+            self.names.insert(pane.id(), name);
+        }
+        let input = restore_input(tab);
+        // A resumed agent prints its conversation itself.
+        if !input.as_ref().is_some_and(|i| i.run)
+            && let Some(text) = scrollback {
+                pane.show_restored(text);
+            }
+        if let Some(message) = tab.agent.as_ref().and_then(|a| a.restore_notice(input.as_ref())) {
+            pane.show_restored(message);
+        }
+        if let Some(input) = input {
+            // Typed for the shell once it's up; an agent's resume
+            // is run, anything else waits for the user's Enter.
+            let end = if input.run { "\r" } else { "" };
+            let launcher = if input.run && input.text.starts_with("codex resume") {
+                Self::codex_launcher()
+            } else { "" };
+            pane.write(format!("{launcher}{}{end}", input.text).into_bytes());
+        }
+    }
+
     /// Bring `snap`'s tabs back: each in its folder, with its earlier
     /// text (`texts`, one per tab) above the new prompt, agents picked up
     /// where they were. The single fresh tab a window starts with makes
@@ -2484,24 +2514,7 @@ impl TermWindow {
         for (n, tab) in snap.tabs.iter().enumerate() {
             match Pane::spawn(self.grid(), app.proxy.clone(), None, tab.cwd.as_deref()) {
                 Ok(pane) => {
-                    if let Some(name) = tab.name.clone() {
-                        self.names.insert(pane.id(), name);
-                    }
-                    let input = restore_input(tab);
-                    // A resumed agent prints its conversation itself.
-                    if !input.as_ref().is_some_and(|i| i.run)
-                        && let Some(text) = texts.get(n).and_then(Option::as_deref) {
-                            pane.show_restored(text);
-                        }
-                    if let Some(input) = input {
-                        // Typed for the shell once it's up; an agent's resume
-                        // is run, anything else waits for the user's Enter.
-                        let end = if input.run { "\r" } else { "" };
-                        let launcher = if input.run && input.text.starts_with("codex resume") {
-                            Self::codex_launcher()
-                        } else { "" };
-                        pane.write(format!("{launcher}{}{end}", input.text).into_bytes());
-                    }
+                    self.restore_pane(&pane, tab, texts.get(n).and_then(Option::as_deref));
                     self.change_tabs(app, |t| t.insert(t.len(), pane));
                     opened += 1;
                 },
@@ -2679,10 +2692,17 @@ impl TermWindow {
             self.drag.escape();
             self.detach = Detaching::No;
         }
-        // Its folder, while its programs are still there to ask.
-        let cwd = self.tabs.get(i).and_then(|p| p.foreground()).and_then(|fg| fg.cwd);
-        let name = self.tabs.get(i).and_then(|p| self.names.get(&p.id()).cloned());
-        self.closed.push(i, (cwd, name));
+        // Only Claude resumes on Undo Close. Keep the existing fresh
+        // shell for other programs and never replay their command lines.
+        if let Some(pane) = self.tabs.get(i) {
+            let mut tab = self.tab_snapshot(pane);
+            tab.command = None;
+            if pane.status().agent() != Some("claude") {
+                tab.agent = None;
+                tab.cwd = pane.foreground().and_then(|fg| fg.cwd).or(tab.cwd);
+            }
+            self.closed.push(i, tab);
+        }
         if let Some(pane) = self.change_tabs(app, |t| t.remove(i)) {
             self.forget(pane.id());
         }
@@ -2801,7 +2821,7 @@ impl TermWindow {
         if let Some(cwd) = fg.cwd.clone() {
             self.cwds.insert(id, cwd);
         }
-        if only_shell || fg.args.is_empty() {
+        if (only_shell && agent.is_none()) || fg.args.is_empty() {
             self.commands.remove(&id);
         } else {
             self.commands.insert(id, fg.args.clone());

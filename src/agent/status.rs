@@ -176,6 +176,8 @@ pub struct PaneStatus {
     turn_active: bool,
     /// The agent's id for its conversation, from its hooks.
     session: Option<String>,
+    /// Also available on a first question or status line, before a turn.
+    claude_context: super::hooks::HookContext,
     session_cwd: Option<String>,
     session_title: Option<String>,
     usage: Option<(Instant, super::usage::Usage)>,
@@ -238,6 +240,7 @@ impl PaneStatus {
             self.program.reset();
             self.turn_active = false;
             self.session = None;
+            self.claude_context = Default::default();
             self.usage = None;
             self.session_cwd = None;
             self.session_title = None;
@@ -514,6 +517,7 @@ impl PaneStatus {
                     self.codex_link = Some(CodexLink::Standalone);
                 }
                 self.session = None;
+                self.claude_context = Default::default();
                 self.session_cwd = None;
                 self.session_title = None;
                 self.usage = None;
@@ -525,6 +529,23 @@ impl PaneStatus {
                 false
             },
         }
+    }
+
+    /// Keep restore metadata independent of who owns a pending request.
+    /// A status line must never take over another conversation's reply.
+    pub fn observe_claude(&mut self, context: &super::hooks::HookContext) {
+        if self.agent() != Some("claude") || context.id.is_none() { return; }
+        if self.session.is_some() && self.session != context.id { return; }
+        if self.claude_context.id != context.id || context.permission_mode.is_some() {
+            self.claude_context = context.clone();
+        }
+    }
+
+    pub fn restore_session(&self) -> (Option<&str>, Option<&str>) {
+        if self.agent() == Some("claude") && (self.session.is_none() || self.session == self.claude_context.id) {
+            return (self.claude_context.id.as_deref(), self.claude_context.permission_mode);
+        }
+        (self.session(), None)
     }
 
     /// The agent's hooks named the conversation they report for.
@@ -1373,6 +1394,28 @@ mod tests {
         s.on_hook(t + ms(400), HookSignal::Finished);
         s.on_output(t + ms(5000), 500_000);
         assert_eq!(s.status(t + ms(5001)), Status::Waiting);
+    }
+
+    #[test]
+    fn restore_metadata_follows_only_the_active_claude_session() {
+        use super::super::hooks::HookContext;
+        let mut s = PaneStatus::default();
+        s.set_agent(Some("claude".into()));
+        let mut context = HookContext { id: Some("one".into()), permission_mode: Some("plan") };
+        s.observe_claude(&context);
+        assert_eq!(s.restore_session(), (Some("one"), Some("plan")));
+        s.on_hook_from(t0(), Some("one"), HookSignal::Working);
+        context.permission_mode = None;
+        s.observe_claude(&context);
+        context.id = Some("other".into());
+        s.observe_claude(&context);
+        assert_eq!(s.restore_session(), (Some("one"), Some("plan")));
+        s.on_hook(t0(), HookSignal::Ended);
+        assert_eq!(s.restore_session(), (None, None));
+        s.observe_claude(&context);
+        s.set_agent(None);
+        s.set_agent(Some("claude".into()));
+        assert_eq!(s.restore_session(), (None, None));
     }
 
     #[test]

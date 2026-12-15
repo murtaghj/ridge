@@ -34,7 +34,7 @@ while true; do
             zmodload zsh/zselect || exit 1
             : > "$HOME/quiet-ready"
             zselect -t 3000
-        '
+        ' stand-in --dangerously-skip-permissions --model=sonnet --effort high 'private prompt'
     fi
     if [[ -e "$HOME/stream" ]]; then
         for i in {1..5}; do print "Local test pane $RIDGE_PANE: running checks $i"; done
@@ -230,10 +230,26 @@ def quiet_agent(exe, home):
 
             def detected():
                 tab = json.loads(path.read_bytes())["windows"][0]["tabs"][0]
-                return tab.get("agent") == "claude"
+                return tab.get("agent") == "claude" and tab.get("session") == "quiet-session"
 
             wait_for(p, detected, seconds=6)
-    print("PASS  A silent agent is identified at its first request", flush=True)
+            tab = json.loads(path.read_bytes())["windows"][0]["tabs"][0]
+            assert tab["claude"]["skip_permissions"] and tab["claude"]["model"] == "sonnet"
+            assert tab["claude"]["effort"] == "high" and "private prompt" not in path.read_text()
+
+        # Switching out of bypass must survive the next restore.
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(str(scratch_socket(home, p.pid)))
+            msg = dict(hook_event_name="Stop", session_id="quiet-session", permission_mode="plan")
+            peer.sendall(("1\n" + json.dumps(msg)).encode())
+            peer.shutdown(socket.SHUT_WR)
+
+        def switched():
+            launch = json.loads(path.read_bytes())["windows"][0]["tabs"][0]["claude"]
+            return not launch["skip_permissions"] and launch["permission_mode"] == "plan"
+
+        wait_for(p, switched, seconds=6)
+    print("PASS  Silent Claude tab keeps its session, launch settings and changed mode", flush=True)
 
 
 def command_consent(exe, home):
