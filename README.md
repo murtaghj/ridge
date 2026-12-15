@@ -166,8 +166,8 @@ such as “Should I go ahead and deploy this?” or a statement such as
 “I'll wait for your confirmation.” A **Suggested decision** is a hint on
 the message. It leaves the badge unchanged and never grants permission.
 Ridge checks the end of the message locally using English rules. If an
-agent asks you to choose and then gives a short recommendation, Ridge
-can show the recommendation beneath the question. Ridge can miss
+agent asks you to choose and follows up with a brief recommendation or
+explanation, Ridge can show that context beneath the question. Ridge can miss
 questions and occasionally highlight a casual offer.
 
 **Dismiss** returns that message to a plain preview. **Pin decision**

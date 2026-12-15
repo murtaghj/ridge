@@ -124,6 +124,9 @@ fn reply_requests_survive_formatting_and_hook_delivery() {
         "OK if I update the lockfile?",
         "Do you want SSO or a password login?",
         "Which region should the preview use?",
+        "What version does the runner use?",
+        "Before I start, should I update the schema?",
+        "Keep the icons or switch to labels?",
         "What is the repository URL?",
         "Could you share the mobile breakpoint?",
         "Please confirm whether the legacy route is still required.",
@@ -131,6 +134,9 @@ fn reply_requests_survive_formatting_and_hook_delivery() {
         "The API is changing, so I need your go-ahead before I continue.",
         "I’m waiting on your reply about the launch date.",
         "I’ll hold until you confirm the branch.",
+        "I won't publish until you confirm the date.",
+        "I'm waiting for a sample file from you.",
+        "I’ll need your sign-off before the release.",
     ] {
         for input in [
             format!("`cargo test` passed. {request}"),
@@ -159,6 +165,10 @@ fn instructions_examples_and_optional_extras_stay_plain_previews() {
         "Example: `Build passed. Should I publish?`",
         "Sample output: `Tests complete. Can I publish?",
         "I’m waiting on your CI jobs to finish.",
+        "I can't publish until your test suite passes.",
+        "I won’t publish until you’re back online.",
+        "I’m waiting for a response from the maintainer.",
+        "I need you to know that the tests passed.",
         "I’ll wait for your approval before merging unless the timeout expires.",
         "Open Settings. Pick one from the menu.",
         "Confirm your email to finish sign-up.",
@@ -208,6 +218,37 @@ fn a_recommendation_belongs_in_context_and_never_in_the_pinned_question() {
     assert_eq!(inbox.records()[0].text, question);
     let pinned = view(&inbox, &rows, View::Decisions);
     assert_eq!(pinned.selected_entry().unwrap().context, card.context);
+}
+
+#[test]
+fn keep_one_explanation_with_an_open_request_but_drop_answered_questions() {
+    for (request, note) in [
+        ("May I publish the preview?", "The link will be visible to the whole team."),
+        ("Which region should we use?", "Both have spare capacity."),
+        ("Where is the config file?", "I couldn't find it in the repository."),
+        ("I need your approval.", "The release depends on your reply."),
+    ] {
+        for sep in [" ", "\n"] {
+            let input = format!("Checks passed. {request}{sep}{note}");
+            let mut summary = Summary::capture(&input);
+            summary.bound();
+            assert_eq!(summary.suggestion.as_deref(), Some(request), "{input:?}");
+            assert_eq!(summary.text, format!("Checks passed. {request} {note}"));
+            assert!(summary.decisions.is_empty());
+        }
+    }
+    for input in [
+        "Should I publish? The team cancelled the release.",
+        "Should I publish? I can't, the service is offline.",
+        "Should I publish? I published it yesterday.",
+        "Can I retry? It worked this time.",
+        "Should we keep the icons? You picked labels.",
+        "Where is the config file? It is in the root directory.",
+        "Should I publish? The link will be public. The release is on hold.",
+        "Example:\nMay I publish the preview? The link will be public.",
+    ] {
+        assert_eq!(Summary::capture(input).suggestion, None, "{input:?}");
+    }
 }
 
 #[test]
