@@ -15,6 +15,7 @@ pub mod detect;
 pub mod grants;
 pub mod hooks;
 pub mod inbox;
+pub(crate) mod lessons;
 pub mod memory;
 #[cfg(unix)]
 pub mod memory_peer;

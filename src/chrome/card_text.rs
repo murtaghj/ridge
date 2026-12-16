@@ -57,7 +57,7 @@ pub fn prepare(
                     && old.subject_weight() == card.subject_weight() && old.background == card.background {
                     card.lines.clone_from(&old.lines);
                     card.subject_lines = old.subject_lines;
-                    card.background_line.clone_from(&old.background_line);
+                    card.background_lines.clone_from(&old.background_lines);
                     continue;
                 }
                 let room = (width - 40.0).max(1.0);
@@ -71,10 +71,9 @@ pub fn prepare(
                 }
                 if !card.background.is_empty() {
                     let hint = Font { size: L::DETAIL_PX, ..font };
-                    card.background_line = hint.wrap(&card.background, room, room, 1, false)
-                        .into_iter().next().unwrap_or_default();
+                    card.background_lines = hint.wrap(&card.background, room, room, 2, false);
                 } else {
-                    card.background_line.clear();
+                    card.background_lines.clear();
                 }
                 continue;
             }

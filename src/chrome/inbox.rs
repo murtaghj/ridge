@@ -120,7 +120,7 @@ pub struct Card {
     pub direct: bool,
     pub suggested: bool,
     pub background: String,
-    pub background_line: String,
+    pub background_lines: Vec<String>,
     pub lines: Vec<String>,
     pub subject_lines: usize,
     pub measured: (u32, u32),
@@ -428,7 +428,10 @@ impl Card {
     }
 
     pub fn height(&self) -> f32 {
-        111.0 + 21.0 * self.lines.len().max(1) as f32 + if self.background.is_empty() { 0.0 } else { 25.0 }
+        let hint = if self.background.is_empty() { 0.0 } else {
+            25.0 + 21.0 * self.background_lines.len().saturating_sub(1) as f32
+        };
+        111.0 + 21.0 * self.lines.len().max(1) as f32 + hint
     }
 
     pub fn body(&self) -> String {
@@ -585,7 +588,7 @@ fn from_row(row: Option<&AgentRow>) -> Card {
         direct: row.is_some_and(|r| r.source.can_reply),
         suggested: false,
         background: String::new(),
-        background_line: String::new(),
+        background_lines: Vec::new(),
         lines: vec![],
         subject_lines: 0,
         measured: (0, 0),
@@ -711,9 +714,18 @@ impl Editor {
         if let Some((_, op)) = &mut card.memory {
             match (&*op, action) {
                 (Edit::Lesson(_, p), Action::Lesson) => {
+                    let suggestion = card.record.as_ref()
+                        .and_then(|r| r.outcome.as_deref())
+                        .and_then(crate::agent::lessons::suggestion);
+                    let prompt = if let Some(text) = suggestion {
+                        draft = text.into();
+                        "Suggested lesson. Review this generic wording before sharing."
+                    } else {
+                        "Write a reusable lesson."
+                    };
                     card.title = p.name().to_string();
                     card.message = format!(
-                        "Write a reusable lesson. Claude, Codex and other programs here can read it, its source and the time it was saved. The incident report and resolution stay private.\n{}",
+                        "{prompt} Claude, Codex and other programs here can read it, its source and the time it was saved. The incident report and resolution stay private.\n{}",
                         p.root().display()
                     );
                     card.context.clear();
@@ -1008,6 +1020,20 @@ pub fn manage_saved(inbox: &Inbox) -> Vec<ListItem> {
 mod tests {
     use super::*;
     use crate::render::glyphs::GlyphCache;
+
+    #[test]
+    fn paired_incident_cards_leave_room_for_a_wrapped_lesson_above_the_buttons() {
+        let cache = GlyphCache::new(13.0, 2.0);
+        let mut card = from_row(None);
+        card.message = "Export mismatch".into();
+        card.background = "Related lesson  ·  Check the export row count against the manifest before publishing. Stop on mismatch.".into();
+        let mut items = [ListItem::Entry(card), ListItem::Entry(from_row(None))];
+        crate::chrome::card_text::prepare(&mut items, &[], 1280.0, 2.0, &cache);
+        let ListItem::Entry(card) = &items[0] else { unreachable!() };
+        assert_eq!(card.background_lines.len(), 2);
+        assert!(card.background_lines[1].ends_with("mismatch."));
+        assert_eq!(card.height(), 111.0 + 21.0 + 25.0 + 21.0);
+    }
 
     #[test]
     fn short_editors_fit_the_text_and_long_drafts_can_be_reviewed() {

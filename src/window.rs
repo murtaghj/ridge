@@ -24,6 +24,7 @@ use crate::app::{DEFAULT_FONT_PT, LAUNCHED_AT, grid_size, origin};
 use crate::chrome::confirm::{CARD_SETTLE, CardLayout, CardInput, CardResponse, CloseScope, ConfirmCard, card_layout, card_response, running_programs};
 use crate::chrome::drag::{DetachPlan, DragEffect, DragMachine, DragState, detach_plan, display_order, reorder_index};
 use crate::agent::board::AgentRow;
+use crate::agent::memory::{Lookup, Project};
 use crate::chrome::draw::{AwakeIcon, StripView, draw_card, draw_history, draw_needs_you, draw_strip_layers};
 use crate::chrome::history_list::{self, HistoryMenu};
 use crate::chrome::slide::Slides;
@@ -655,11 +656,22 @@ impl TermWindow {
     /// Run title re-checks that are due.
     pub fn run_due(&mut self, now: Instant, app: &AppCtx) {
         self.apply_drag_position();
+        let memory = app.inbox.memory().filter(|_| app.inbox.memory_error.is_none());
+        for pane in self.tabs.iter_mut() {
+            pane.memory_lookup.take_if(|l| !l.current(memory, now));
+        }
         if !self.occluded
             && let Some(m) = self.needs_you.as_mut()
             && now >= m.age_wake
         {
             m.age_wake = now + std::time::Duration::from_secs(30);
+            if m.view == crate::chrome::inbox::View::Memory
+                && let Some(id) = self.active_id()
+                && self.tabs.active_item().memory_lookup.is_some()
+            {
+                let project = self.pane_project(id);
+                self.tabs.active_item_mut().memory_lookup.take_if(|l| !l.belongs_to(project.as_ref()));
+            }
             self.window.request_redraw();
         }
         if let Some(menu) = self.needs_you.as_mut()
@@ -849,9 +861,13 @@ impl TermWindow {
     pub fn pane_project(&self, id: PaneId) -> Option<crate::agent::memory::Project> {
         let pane = self.tabs.iter().find(|p| p.id() == id)?;
         let cwd = pane.foreground()?.cwd?;
-        let project = crate::agent::memory::Project::at(&cwd)?;
+        Self::project_at(pane, &cwd)
+    }
+
+    fn project_at(pane: &Pane, cwd: &Path) -> Option<Project> {
+        let project = Project::at(cwd)?;
         if let Some(session) = pane.status().session_cwd()
-            && crate::agent::memory::Project::at(Path::new(session))? != project {
+            && Project::at(Path::new(session))? != project {
             return None;
         }
         Some(project)
@@ -926,6 +942,25 @@ impl TermWindow {
         let Some(menu) = self.needs_you.as_mut() else { return };
         let count = menu.change_count;
         let mut items = menu.contents(items, inbox);
+        if menu.view == crate::chrome::inbox::View::Memory && !menu.manage_saved
+            && menu.related.is_none() && !menu.search.active()
+            && let Some(pane) = self.tabs.get_mut(self.tabs.active())
+        {
+            let memory = inbox.memory().filter(|_| inbox.memory_error.is_none());
+            let now = Instant::now();
+            pane.memory_lookup.take_if(|l| !l.current(memory, now) || !l.belongs_to(menu.project.as_ref()));
+            if let Some(lookup) = &pane.memory_lookup {
+                for item in &mut items {
+                    if let ListItem::Entry(card) = item
+                        && let Some((_, crate::agent::memory::Edit::Project(p, _))) = &card.memory
+                        && lookup.belongs_to(Some(p))
+                    {
+                        card.background = lookup.label(now);
+                        break;
+                    }
+                }
+            }
+        }
         if matches!(menu.view, crate::chrome::inbox::View::History | crate::chrome::inbox::View::Memory)
             && menu.related.is_none() && !menu.manage_saved {
             sessions.attach(&mut items);
@@ -2133,11 +2168,14 @@ impl TermWindow {
                     let p = peer.project(self.tabs.get(i)?.foreground()?.pid)?;
                     (self.pane_project(id)? == p).then_some(p)
                 };
-                let rows = project().and_then(|p| {
-                    let answer = app.inbox.memory_request(&p, term.as_deref());
-                    (project()? == p).then_some(answer)
+                let response = project().and_then(|p| {
+                    let answer = app.inbox.memory_answer(&p, term.as_deref())?;
+                    (project()? == p).then_some((p, answer))
                 });
-                reply.send(rows.as_deref().unwrap_or("[]"));
+                let sent = reply.send(response.as_ref().map_or("[]", |(_, a)| a.json.as_str()));
+                if let Some(pane) = self.tabs.get_mut(i) {
+                    Lookup::observe(&mut pane.memory_lookup, response, sent, Instant::now());
+                }
             }
             PaneEvent::Wakeup => {
                 if active {
@@ -2954,7 +2992,14 @@ impl TermWindow {
         self.title_due.remove(&id);
         self.last_poll.insert(id, Instant::now());
         let Some(pane) = self.tabs.iter_mut().find(|p| p.id() == id) else { return };
-        let Some(mut fg) = pane.foreground() else { return };
+        let Some(mut fg) = pane.foreground() else {
+            pane.memory_lookup = None;
+            return;
+        };
+        if pane.memory_lookup.is_some() {
+            let project = fg.cwd.as_deref().and_then(|cwd| Self::project_at(pane, cwd));
+            pane.memory_lookup.take_if(|l| !l.belongs_to(project.as_ref()));
+        }
         let agent = agent_name(&fg.args, DEFAULT_AGENTS);
         let only_shell = fg.pid as u32 == pane.shell_pid();
         if agent.as_deref() == Some("codex") && let Some(cwd) = pane.status().session_cwd() {

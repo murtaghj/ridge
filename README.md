@@ -233,9 +233,12 @@ clear the unencrypted log. Project memory has its own storage and retention.
 
 **On by default, empty until you choose what to share.** In **Needs You →
 History**, choose **Keep for project** on an answered decision or **Keep
-lesson** on a resolved incident. A lesson starts blank so the failure and
-resolution don't get copied into it. Write the guidance you want agents
-to use, check the project path and confirm. Both actions require a Git
+lesson** on a resolved incident. If the resolution matches one recognised
+fix, Ridge offers a short, editable **Suggested lesson**. It picks from
+fixed sentences on this device. No text from the report or resolution
+goes into the draft. For unfamiliar or ambiguous fixes the field starts
+blank. Review the wording, check the project path and confirm to share.
+Cancel discards the draft. Both actions require a Git
 project verified when the item was recorded. An older incident without
 that information stays local.
 
@@ -284,6 +287,20 @@ miss synonyms or suggest an unrelated item. For example, “Disable webhook
 retries” next to “Enable webhook retries” can show **Possible conflict**.
 This hint adds nothing to the badge and changes no decision.
 
+Open incidents preview one kept lesson from the same project when at
+least two distinct subject words match. Common failure terms such as
+“timeout” and “error” don't count. Select **Related** to read the full
+lesson. Resolving the incident removes the automatic preview. Ridge
+doesn't send the failure to an agent or retry anything for you.
+
+In **Needs You → Memory**, **This project** shows the most recent lookup
+from the active tab that returned results. Any program in that tab can
+make a lookup. The count tells you how many entries Ridge returned.
+It can't tell you whether an agent acted on them. Empty responses and
+availability checks leave the count alone. Ridge keeps the count in RAM
+for up to an hour and clears it on a memory change, loss of project
+verification or tab closure. It saves no lookup history or query text.
+
 #### Connect decisions and incidents
 
 Choose **Related** on a saved record to see confirmed links, suggestions,
@@ -320,7 +337,9 @@ lets you retire entries even while memory is off or after moving a repo.
   includes only the current `decision` or `lesson`, provider and timestamp.
   The response is limited to 2 KiB. An empty list means there are no
   matches or access is unavailable.
-- Update the Claude Code add-on to version 8 for lookup instructions.
+- Update the Claude Code add-on to version 9 for guidance on looking up
+  lessons before a retry. Both integrations suggest searching with two
+  or three subject words. The agent decides whether to make a lookup.
   Integrated Codex can call `ridge_decisions` directly in conversations
   started with memory enabled. Start a new conversation if the tool is
   missing. Codex can remember the tool definition on resume. Standalone

@@ -15,6 +15,13 @@ struct Terms {
     ambiguous: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Suggestion,
+    Incident,
+    Query,
+}
+
 impl Terms {
     fn parse(text: &str) -> Self {
         let mut out = Self::default();
@@ -139,20 +146,69 @@ impl Terms {
         out
     }
 
-    fn score(&self, other: &Self, automatic: bool) -> Option<(bool, usize)> {
+    // Two distinct subject words must carry an incident match. Boilerplate
+    // from a failed command and numeric exit codes don't count.
+    fn incident_terms(&mut self) {
+        self.subject.retain(|s| {
+            s.chars().any(char::is_alphabetic)
+                && !matches!(
+                    s.as_str(),
+                    "error"
+                        | "fail"
+                        | "failed"
+                        | "failing"
+                        | "failure"
+                        | "timeout"
+                        | "timed"
+                        | "out"
+                        | "connection"
+                        | "exception"
+                        | "test"
+                        | "exit"
+                        | "exited"
+                        | "command"
+                        | "code"
+                        | "status"
+                        | "process"
+                        | "request"
+                        | "invalid"
+                        | "returned"
+                        | "run"
+                        | "running"
+                        | "unable"
+                        | "unexpected"
+                        | "crash"
+                        | "crashe" // "crashes" after stripping the final s
+                        | "crashed"
+                        | "issue"
+                        | "problem"
+                        | "network"
+                        | "check"
+                )
+        });
+    }
+
+    fn score(&self, other: &Self, mode: Mode) -> Option<(bool, usize)> {
         if self.subject.is_empty() {
             return None;
         }
-        let common = self.subject.iter().filter(|s| other.subject.contains(s)).count();
-        if common == 0 {
-            return None;
-        }
-        if automatic {
-            if common < 2 && !self.subject.iter().any(|s| s.len() >= 7 && other.subject.contains(s))
-            {
-                return None;
+        let common = self
+            .subject
+            .iter()
+            .filter(|s| other.subject.contains(s))
+            .count();
+        let relevant = match mode {
+            Mode::Suggestion => {
+                common >= 2
+                    || self
+                        .subject
+                        .iter()
+                        .any(|s| s.len() >= 7 && other.subject.contains(s))
             }
-        } else if common < 2 || common * 2 < self.subject.len() {
+            Mode::Incident => common >= 2,
+            Mode::Query => common >= 2 && common * 2 >= self.subject.len(),
+        };
+        if !relevant {
             return None;
         }
         // Shared terms suggest relevance. Only opposing explicit directives
@@ -161,7 +217,10 @@ impl Terms {
             && !other.ambiguous
             && common == self.subject.len()
             && common == other.subject.len()
-            && self.direction.zip(other.direction).is_some_and(|((a, x), (b, y))| a == b && x != y);
+            && self
+                .direction
+                .zip(other.direction)
+                .is_some_and(|((a, x), (b, y))| a == b && x != y);
         Some((conflict, common * 100 + common * 100 / other.subject.len()))
     }
 }
@@ -179,18 +238,30 @@ impl<'a> Corpus<'a> {
                 .collect(),
         )
     }
-    pub fn related(&self, source: Option<u64>, text: &str) -> Vec<Match> {
+    pub fn related(&self, source: Option<u64>, text: &str, incident: bool) -> Vec<Match> {
         if self.0.is_empty() {
             return vec![];
         }
-        let terms = Terms::parse(text);
+        let mut terms = Terms::parse(text);
+        let mode = if incident {
+            terms.incident_terms();
+            Mode::Incident
+        } else {
+            Mode::Suggestion
+        };
         let mut matches: Vec<_> = self
             .0
             .iter()
-            .filter(|(k, _)| Some(k.id) != source)
+            .filter(|(k, _)| Some(k.id) != source && (!incident || k.lesson))
             .filter_map(|(k, other)| {
-                let (conflict, score) = terms.score(other, true)?;
-                Some((score, Match { id: k.id, possible_conflict: conflict && !k.lesson }))
+                let (conflict, score) = terms.score(other, mode)?;
+                Some((
+                    score,
+                    Match {
+                        id: k.id,
+                        possible_conflict: conflict && !k.lesson,
+                    },
+                ))
             })
             .collect();
         matches.sort_by_key(|(score, m)| std::cmp::Reverse((m.possible_conflict, *score)));
@@ -219,7 +290,7 @@ impl Memory {
                         // Match a single inflected word, e.g. retry vs retries.
                         1
                     } else {
-                        terms.score(&other, false)?.1
+                        terms.score(&other, Mode::Query)?.1
                     }
                 };
                 Some((score, k))
@@ -232,12 +303,24 @@ impl Memory {
 
 #[cfg(test)]
 mod tests {
-    use super::Terms;
+    use super::{Mode, Terms};
+
+    #[test]
+    fn failure_vocabulary_and_codes_cannot_supply_the_second_word() {
+        let lesson = Terms::parse("Webhook tests failed with connection timeout error 502");
+        let mut incident = Terms::parse(
+            "Webhook webhook tests failed, network connection timeouts, errors 502 and crashes",
+        );
+        incident.incident_terms();
+        assert_eq!(incident.subject, ["webhook"]);
+        assert!(incident.score(&lesson, Mode::Incident).is_none());
+        assert!(incident.score(&lesson, Mode::Suggestion).is_some());
+    }
 
     #[test]
     fn negation_qualifiers_and_plural_forms_affect_conflict_hints() {
         let kept = Terms::parse("Enable webhook retries");
-        let conflict = |s| Terms::parse(s).score(&kept, true).unwrap().0;
+        let conflict = |s| Terms::parse(s).score(&kept, Mode::Suggestion).unwrap().0;
         assert!(conflict("Disable webhook retry"));
         assert!(conflict("Don't enable webhook retries"));
         assert!(!conflict("Should I not disable webhook retries?"));

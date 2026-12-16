@@ -746,7 +746,7 @@ pub fn draw_needs_you(
         if !reading && !confirm {
             let warning = edit.limit_warning().or(edit.warning);
             let hint = warning.unwrap_or(match edit.action {
-                Action::Keep | Action::Replace => "Up to 800 bytes. Use ⌘/Ctrl + Backspace to clear.",
+                Action::Keep | Action::Lesson | Action::Replace => "Up to 800 bytes. Use ⌘/Ctrl + Backspace to clear.",
                 Action::Draft => "Copies your draft and opens the tab. Review and paste it there to send.",
                 Action::Reply => "Sends a new message to this Codex conversation.",
                 Action::Record => "Saved in local history. Reply to the agent separately in its tab.",
@@ -965,14 +965,14 @@ pub fn draw_needs_you(
                     };
                     line(cache, s, &[run(text, ink, weight)], px, x, rect.y + 53.0 + 21.0 * k as f32, right, &mut frame.glyphs);
                 }
-                if !card.background.is_empty() {
+                for (k, text) in card.background_lines.iter().rev().enumerate() {
                     line(
                         cache,
                         s,
-                        &[run(&card.background_line, palette::working(), 400)],
+                        &[run(text, palette::working(), 400)],
                         by,
                         x,
-                        rect.y + rect.h - 72.0 - card.button_extra(rect.w),
+                        rect.y + rect.h - 72.0 - card.button_extra(rect.w) - 21.0 * k as f32,
                         right,
                         &mut frame.glyphs,
                     );

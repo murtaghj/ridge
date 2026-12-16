@@ -94,7 +94,7 @@ impl<'a> Index<'a> {
             self.projects
                 .entry(p.clone())
                 .or_insert_with(|| crate::agent::relevance::Corpus::new(memory, p))
-                .related(id, &card.message)
+                .related(id, &card.message, card.record.as_ref().is_some_and(|r| r.kind == Kind::Incident))
         };
         if let Some(id) = id {
             let mut linked = 0;

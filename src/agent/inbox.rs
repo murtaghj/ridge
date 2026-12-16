@@ -446,22 +446,19 @@ impl Inbox {
     }
 
     pub fn memory_request(&self, project: &Project, query: Option<&str>) -> String {
-        let answer = |memory: &Memory| match query {
-            Some(q) => memory.query(project, q),
-            None if memory.enabled(project) && project.current() => "true".to_string(),
-            _ => "[]".into(),
-        };
+        self.memory_answer(project, query).map_or_else(|| "[]".into(), |a| a.json)
+    }
+
+    pub(crate) fn memory_answer(&self, project: &Project, query: Option<&str>) -> Option<super::memory::Answer> {
         match &self.store {
             #[cfg(unix)]
             Store::Legacy(dir) => {
-                let Ok(_guard) = lock(dir) else {
-                    return "[]".into();
-                };
-                read_memory(dir).map_or_else(|_| "[]".into(), |m| answer(&m))
+                let _guard = lock(dir).ok()?;
+                read_memory(dir).ok()?.answer(project, query)
             }
             #[cfg(unix)]
-            Store::Encrypted(_) => answer(&self.log.memory),
-            _ => "[]".into(),
+            Store::Encrypted(_) => self.log.memory.answer(project, query),
+            _ => None,
         }
     }
 

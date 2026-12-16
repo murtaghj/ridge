@@ -1,6 +1,8 @@
 //! Only reviewed answers and lessons become project memory. No transcript or
 //! request text is part of the query result.
 use super::connections::{Connections, Relation};
+mod lookup;
+pub(crate) use lookup::Lookup;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -273,8 +275,19 @@ impl Memory {
     }
 
     pub fn query(&self, p: &Project, term: &str) -> String {
-        if term.len() > MAX_QUERY || !self.enabled(p) || !p.current() {
-            return "[]".into();
+        self.answer(p, Some(term)).map_or_else(|| "[]".into(), |a| a.json)
+    }
+
+    pub(super) fn answer(&self, p: &Project, term: Option<&str>) -> Option<Answer> {
+        if !self.enabled(p) || !p.current() {
+            return None;
+        }
+        let revision = self.revision;
+        let Some(term) = term else {
+            return Some(Answer { json: "true".into(), count: 0, revision });
+        };
+        if term.len() > MAX_QUERY {
+            return Some(Answer { json: "[]".into(), count: 0, revision });
         }
         let mut rows = Vec::new();
         for k in self.ranked(p, term) {
@@ -286,8 +299,16 @@ impl Memory {
                 break;
             }
         }
-        serde_json::to_string(&rows).unwrap()
+        Some(Answer { json: serde_json::to_string(&rows).unwrap(), count: rows.len(), revision })
     }
+}
+
+// The count and revision travel with the exact wire response, even if
+// another Ridge process has edited the plain profile since the last refresh.
+pub(crate) struct Answer {
+    pub json: String,
+    count: usize,
+    revision: u64,
 }
 
 pub(super) fn valid_text(t: &str) -> bool {

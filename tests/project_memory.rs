@@ -920,3 +920,85 @@ fn resume_requires_matching_snapshot_provider_and_unchanged_project() {
         Action::Inspect
     );
 }
+
+#[test]
+fn reviewed_lesson_reappears_only_on_a_specific_open_incident_in_the_same_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = checkout(&dir.path().join("exports"));
+    let other = checkout(&dir.path().join("other"));
+    let mut log = Inbox::open(dir.path());
+    report(
+        &mut log,
+        &p,
+        "Export failed. Regenerated lockfile. PRIVATE-123",
+        true,
+    );
+    let incident = log.records()[0].clone();
+    assert!(log.edit(
+        incident.id,
+        incident.version,
+        Change::Close,
+        "Added a row count check against the manifest. Account PRIVATE-512 /tmp/private"
+    ));
+    let cards = inbox::items(&[], &log);
+    let card = card_with(&cards, |c| c.record.is_some());
+    let mut editor = Editor::new(card.clone(), Action::Lesson);
+    assert!(editor.card.body().contains("Suggested lesson"));
+    assert!(!editor.card.body().contains("PRIVATE"));
+    assert_eq!(
+        editor.draft,
+        "Check the export row count against the manifest before publishing."
+    );
+    editor.insert(" Block publication on mismatch.");
+    assert_eq!(log.lookup(&p, ""), "[]");
+    drop(editor);
+    let mut editor = Editor::new(card.clone(), Action::Lesson);
+    assert!(!editor.draft.contains("Block"));
+    editor.insert(" Alert the operator.");
+    update(
+        &mut log,
+        Edit::Lesson(incident.id, p.clone()),
+        &editor.draft,
+    );
+    let answer = log.lookup(&p, "manifest export");
+    assert!(answer.contains("Alert the operator."));
+    assert!(!answer.to_lowercase().contains("private"));
+
+    let decision = record(&mut log, &p, 2);
+    update(
+        &mut log,
+        Edit::Keep(decision, p.clone()),
+        "Export manifest mismatch error",
+    );
+    let preview = |log: &Inbox, text: &str| {
+        let items = inbox::items(&[], log);
+        card_with(&items, |c| c.message == text).background.clone()
+    };
+    for (project, text) in [
+        (&p, "Manifest manifest error"),
+        (&p, "Export check failed"),
+        (&other, "Manifest export failure in other project"),
+    ] {
+        report(&mut log, project, text, true);
+        assert!(preview(&log, text).is_empty(), "{text}");
+    }
+    let text = "Export manifest mismatch error";
+    report(&mut log, &p, text, true);
+    let hint = preview(&log, text);
+    assert!(
+        hint.contains("Related lesson") && hint.contains("Alert the operator."),
+        "{hint}"
+    );
+    assert!(!hint.contains("Related decision"));
+    update(&mut log, Edit::Project(p.clone(), false), "");
+    assert!(preview(&log, text).is_empty());
+    update(&mut log, Edit::Project(p.clone(), true), "");
+    let r = log
+        .records()
+        .iter()
+        .find(|r| r.text == text)
+        .unwrap()
+        .clone();
+    assert!(log.edit(r.id, r.version, Change::Close, "Resolved"));
+    assert!(preview(&log, text).is_empty());
+}
