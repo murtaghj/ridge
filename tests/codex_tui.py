@@ -151,6 +151,8 @@ trust_level = "trusted"
     try:
         start = time.monotonic()
         stopped = None
+        reply_deadline = None
+        reply_markers = (b"RIDGE_REPLY_BLUE", b"RIDGE_BLUE_ACCEPTED")
         native_answer = False
         output = bytearray()
         while child.poll() is None and time.monotonic() - start < 19:
@@ -170,6 +172,13 @@ trust_level = "trusted"
                 os.write(master, b"\r")
                 native_answer = True
             if stopped is None and stop.exists():
+                # Ridge receives the completion event before the TUI may
+                # have drawn it. Keep draining the PTY before sending Ctrl-C.
+                if mode == "reply" and not all(marker in output for marker in reply_markers):
+                    if reply_deadline is None:
+                        reply_deadline = time.monotonic() + 3
+                    if time.monotonic() < reply_deadline:
+                        continue
                 stopped = time.monotonic()
                 time.sleep(0.3)
                 os.write(master, b"\x03")
@@ -186,7 +195,8 @@ trust_level = "trusted"
         child.wait(timeout=2)
         assert stopped and child.returncode == 0, (mode, child.returncode, bytes(output[-360:]))
         if mode == "reply":
-            assert b"RIDGE_REPLY_BLUE" in output and b"RIDGE_BLUE_ACCEPTED" in output
+            missing = [marker for marker in reply_markers if marker not in output]
+            assert not missing, ("reply missing from terminal", missing)
         if mode != "resume":
             assert any(skills), "Ridge skill missing from the local model's instructions"
         if mode in ("question", "native"):
