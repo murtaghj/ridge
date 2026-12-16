@@ -1,5 +1,7 @@
 //! Non-blocking updates share the Needs You viewport, never its approval controls.
 pub mod related;
+pub mod search;
+pub mod source;
 use super::{
     needs_you::{LastLook, ListItem, format_waited, list_items},
     strip::Rect,
@@ -8,7 +10,7 @@ use crate::{
     agent::{
         board::AgentRow,
         inbox::{self, Inbox, Kind, Record},
-        memory::{Edit, Project},
+        memory::{Edit, Kept, Origin, Project},
         status::{Mark, Status},
     },
     pane::PaneId,
@@ -27,6 +29,7 @@ pub enum View {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Nav {
+    pub search: Option<search::Bar>,
     pub decisions: usize,
     pub incidents: usize,
     pub unsaved: bool,
@@ -78,10 +81,12 @@ impl Nav {
         }
         out
     }
+    fn tabs_height(w: f32) -> f32 {
+        if w < 846.0 { 86.0 } else { 58.0 }
+    }
     pub fn height(&self, w: f32) -> f32 {
-        let tabs = if w < 846.0 { 86.0 } else { 58.0 };
         let extra = usize::from(self.filtered_total.is_some()) + usize::from(self.unsaved);
-        tabs + 28.0 * extra as f32
+        Self::tabs_height(w) + self.search.map_or(0.0, |s| s.height(w)) + 28.0 * extra as f32
     }
 
     pub fn filter_summary(&self, shown: usize, width: f32) -> Option<String> {
@@ -99,6 +104,8 @@ impl Nav {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
+    pub via: Origin,
+    pub resume: Option<std::sync::Arc<crate::agent::sessions::TabSnap>>,
     pub related: related::Role,
     pub lesson: bool,
     pub record: Option<Record>,
@@ -132,6 +139,7 @@ pub enum Action {
     Lesson,
     Hide,
     Open,
+    Resume,
     Draft,
     Pin,
     Dismiss,
@@ -166,6 +174,7 @@ impl Action {
             Self::Pin => "Pin decision",
             Self::Dismiss => "Dismiss",
             Self::Open => "Open tab",
+            Self::Resume => "Resume",
             Self::Reply => "Reply",
             Self::Record => "Record answer",
             Self::Resolve => "Resolve",
@@ -183,6 +192,16 @@ impl Action {
 }
 
 impl Card {
+    pub fn project(&self) -> Option<&Project> {
+        if let Some(record) = &self.record {
+            return record.project.as_ref();
+        }
+        match &self.memory {
+            Some((_, Edit::Replace(_, p) | Edit::Retire(_, p))) => Some(p),
+            _ => None,
+        }
+    }
+
     pub(super) fn subject_weight(&self) -> u16 {
         if self.record.is_some() || self.suggested { 500 } else { 400 }
     }
@@ -326,6 +345,8 @@ impl Card {
         }
         if self.pane.is_some() && (!self.suggested || width >= 286.0) {
             buttons.push(Open);
+        } else if self.resume.is_some() {
+            buttons.push(Resume);
         }
         if self.suggested {
             buttons.push(Dismiss);
@@ -476,6 +497,7 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
             }
         }
         card.session = record.session.clone();
+        card.via = Origin::from_session(&record.session);
         card.pane = row.map(|r| r.pane);
         card.title = row.map_or_else(|| record.title.clone(), |r| r.title.clone());
         card.at = record.at;
@@ -547,6 +569,8 @@ fn from_row(row: Option<&AgentRow>) -> Card {
         }
     }
     let mut card = Card {
+        via: Origin::Ridge,
+        resume: None,
         related: Default::default(),
         lesson: false,
         record: None,
@@ -664,6 +688,26 @@ pub struct Editor {
 impl Editor {
     pub fn new(mut card: Card, action: Action) -> Self {
         let mut draft = String::new();
+        if action == Action::Resume {
+            let Some((agent, input)) = card.resume.as_deref().and_then(|tab| {
+                let agent = tab.agent.as_ref()?;
+                if &Project::at(&agent.cwd)? != card.project()? { return None; }
+                Some((agent, crate::agent::sessions::restore_input(tab)?))
+            }) else {
+                card.message = "This saved session or its project is no longer available.".into();
+                card.context.clear();
+                return Self::new(card, Action::Inspect);
+            };
+            card.message = if agent.claude.bypasses_permissions() {
+                "This saved session bypasses permissions. Resume it in a new tab?"
+            } else {
+                "Resume the original conversation in a new tab?"
+            }.into();
+            card.context = format!("\n{}\n{}", agent.cwd.display(), input.text);
+            if let Some(notice) = agent.restore_notice(Some(&input)) {
+                card.context.push_str(&format!("\n{notice}"));
+            }
+        }
         if let Some((_, op)) = &mut card.memory {
             match (&*op, action) {
                 (Edit::Lesson(_, p), Action::Lesson) => {
@@ -722,7 +766,8 @@ impl Editor {
     pub fn confirming(&self) -> bool {
         matches!(
             self.action,
-            Action::Retire
+            Action::Resume
+                | Action::Retire
                 | Action::Enable
                 | Action::Link
                 | Action::Unlink
@@ -858,6 +903,17 @@ impl Editor {
     }
 }
 
+fn kept_card(k: &Kept, revision: u64) -> Card {
+    let mut card = from_row(None);
+    card.title = format!("{} · {:?}", k.project.name(), k.via);
+    card.at = k.at;
+    card.message = k.text.clone();
+    card.lesson = k.lesson;
+    card.via = k.via;
+    card.memory = Some((revision, Edit::Replace(k.id, k.project.clone())));
+    card
+}
+
 /// Build a window's memory view only on request. Do not mix its cards
 /// with the app-wide badge, the update count or session rows.
 pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
@@ -918,12 +974,7 @@ pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
     }
     let mut index = related::Index::new(inbox);
     for k in saved {
-        let mut card = from_row(None);
-        card.title = format!("{} · {:?}", p.name(), k.via);
-        card.at = k.at;
-        card.message = k.text.clone();
-        card.lesson = k.lesson;
-        card.memory = Some((memory.revision, Edit::Replace(k.id, p.clone())));
+        let mut card = kept_card(k, memory.revision);
         index.decorate(&mut card, p, Some(k.id));
         items.push(ListItem::Entry(card));
     }
@@ -945,11 +996,7 @@ pub fn manage_saved(inbox: &Inbox) -> Vec<ListItem> {
         "ALL SAVED ITEMS   ·   Select Memory to go back"
     }));
     for k in m.kept.iter().rev() {
-        let mut card = from_row(None);
-        card.title = k.project.name().into();
-        card.lesson = k.lesson;
-        card.at = k.at;
-        card.message = k.text.clone();
+        let mut card = kept_card(k, m.revision);
         card.context = k.project.root().display().to_string();
         card.memory = Some((m.revision, Edit::Retire(k.id, k.project.clone())));
         items.push(ListItem::Entry(card));

@@ -732,3 +732,191 @@ fn old_profile_loads_and_matches_are_bounded_and_conservative() {
         );
     }
 }
+
+#[test]
+fn local_search_crosses_projects_but_never_changes_agent_lookup_or_seen_state() {
+    use inbox::search::{Group, Hit};
+    let dir = tempfile::tempdir().unwrap();
+    let p = checkout(&dir.path().join("orders"));
+    let other = checkout(&dir.path().join("other"));
+    let mut log = Inbox::open(dir.path());
+    let row = report(&mut log, &p, "Private trace M-45", true);
+    let r = log.records()[0].clone();
+    assert!(log.edit(r.id, r.version, Change::Close, "Rebuilt private rows"));
+    update(
+        &mut log,
+        Edit::Lesson(r.id, p.clone()),
+        "Parcel export preflight M-42",
+    );
+    let id = record(&mut log, &other, 2);
+    update(
+        &mut log,
+        Edit::Keep(id, other.clone()),
+        "Parcel export destination",
+    );
+    let mut menu = NeedsYouMenu::new(vec![]);
+    menu.view = View::History;
+    menu.project = Some(p.clone());
+    let contents = |menu: &mut NeedsYouMenu, log: &Inbox| {
+        menu.contents(inbox::items(std::slice::from_ref(&row), log), log)
+    };
+    let count = |items: &[ListItem]| {
+        items
+            .iter()
+            .filter(|i| matches!(i, ListItem::Entry(_)))
+            .count()
+    };
+    let prior = log.lookup(&p, "");
+    assert_eq!(count(&contents(&mut menu, &log)), 2);
+    menu.search_click(Hit::Field);
+    menu.search_text("shipping");
+    assert_eq!(count(&contents(&mut menu, &log)), 2);
+    menu.search_click(Hit::Choose(Group::Project, 1));
+    let items = contents(&mut menu, &log);
+    assert_eq!(count(&items), 1);
+    assert_eq!(card_with(&items, |c| c.lesson).pane, Some(row.pane));
+    menu.set_items(items);
+    menu.search.backspace(true);
+    menu.search_text("preflight");
+    assert!(menu.selected_entry().unwrap().lesson);
+    menu.search_click(Hit::Choose(Group::Agent, 1));
+    assert_eq!(count(&contents(&mut menu, &log)), 0);
+    menu.search_click(Hit::Reset);
+    menu.search_text("private rows");
+    let items = contents(&mut menu, &log);
+    menu.set_items(items.clone());
+    let mut last = ridge::chrome::needs_you::LastLook::default();
+    last.record(
+        &menu,
+        &menu.layout(winit::dpi::LogicalSize::new(1280., 720.), 900.),
+    );
+    assert_eq!(
+        inbox::filtered(inbox::items(&[], &log), View::History, &last, true).1,
+        2
+    );
+    let incident = card_with(&items, |c| c.record.is_some());
+    let panel = inbox::related::Panel::open(incident, 7.).unwrap();
+    menu.related = Some(panel);
+    let items = contents(&mut menu, &log);
+    let root = card_with(&items, |c| c.record.is_some());
+    assert!(root.context.contains("Rebuilt private rows") && root.context.contains("M-42"));
+    menu.leave_related();
+    assert_eq!(menu.search.query, "private rows");
+    assert_eq!(menu.offset, 7.);
+    assert_eq!(prior, log.lookup(&p, ""));
+    assert_eq!(log.lookup(&p, "private"), "[]");
+    assert_eq!(log.attention(), 0);
+    menu.view = View::Memory;
+    assert_eq!(count(&contents(&mut menu, &log)), 0);
+    menu.view = View::History;
+    menu.search_click(Hit::Reset);
+    menu.search_text("M-42");
+    update(&mut log, Edit::Project(p.clone(), false), "");
+    assert_eq!(count(&contents(&mut menu, &log)), 0);
+    assert_eq!(log.lookup(&p, "M-42"), "[]");
+    menu.view = View::Memory;
+    menu.manage_saved = true;
+    assert!(
+        card_with(&contents(&mut menu, &log), |c| c.lesson)
+            .pane
+            .is_none()
+    );
+}
+
+#[test]
+fn resume_requires_matching_snapshot_provider_and_unchanged_project() {
+    use ridge::agent::sessions::{HistoryEntry, SavedSession, Snapshot, TabSnap, WindowSnap};
+    let dir = tempfile::tempdir().unwrap();
+    let p = checkout(&dir.path().join("orders"));
+    let mut log = Inbox::open(dir.path());
+    let id = record(&mut log, &p, 1);
+    update(&mut log, Edit::Keep(id, p.clone()), "Approved");
+    let mut menu = NeedsYouMenu::new(vec![]);
+    menu.view = View::Memory;
+    menu.project = Some(p.clone());
+    let mut saved = |agent: &str, session: Option<&str>| {
+        let tab = TabSnap {
+            cwd: Some(p.root().into()),
+            agent: Some(SavedSession::capture(agent, session, p.root().into(), &[])),
+            ..Default::default()
+        };
+        let earlier = HistoryEntry {
+            saved_at: 1,
+            snapshot: Snapshot {
+                windows: vec![WindowSnap {
+                    tabs: vec![tab],
+                    active: 0,
+                    frame: None,
+                }],
+            },
+        };
+        let mut items = menu.contents(inbox::items(&[], &log), &log);
+        let mut sessions = inbox::source::Sessions::default();
+        sessions.refresh(&[earlier]);
+        sessions.attach(&mut items);
+        items
+    };
+    for (agent, session) in [
+        ("codex", Some("some-session")),
+        ("claude", None),
+        ("claude", Some("unrelated")),
+    ] {
+        assert!(
+            card_with(&saved(agent, session), |c| c.message == "Approved")
+                .resume
+                .is_none()
+        );
+    }
+    let items = saved("claude", Some("some-session"));
+    let c = card_with(&items, |c| c.message == "Approved");
+    assert!(c.resume_tab(&items).is_some());
+    assert!(c.resume_tab(&[]).is_none());
+    let editor = Editor::new(c.clone(), Action::Resume);
+    assert!(editor.confirming() && editor.card.body().contains("claude --resume some-session"));
+    let snapshot = c.resume.as_deref().unwrap().clone();
+    let run = |tabs| HistoryEntry {
+        saved_at: 1,
+        snapshot: Snapshot {
+            windows: vec![WindowSnap {
+                tabs,
+                active: 0,
+                frame: None,
+            }],
+        },
+    };
+    let mut index = inbox::source::Sessions::default();
+    let available = |index: &inbox::source::Sessions| {
+        let mut items = inbox::memory_items(&log, Some(&p));
+        let hit = items
+            .iter_mut()
+            .find_map(|item| match item {
+                ListItem::Entry(k) if k.message == "Approved" => Some(k),
+                _ => None,
+            })
+            .unwrap();
+        hit.session.clone_from(&c.session);
+        index.attach(&mut items);
+        card_with(&items, |k| k.message == "Approved")
+            .resume
+            .is_some()
+    };
+    index.refresh(&[
+        run(vec![snapshot.clone(), snapshot.clone()]),
+        run(vec![snapshot.clone()]),
+    ]);
+    assert!(!available(&index));
+    index.refresh(&[run(vec![snapshot])]);
+    assert!(available(&index));
+    index.started(c.session.clone(), PaneId(119));
+    index.sync(&[], [PaneId(119)].into_iter());
+    assert!(!available(&index));
+    index.sync(&[], std::iter::empty());
+    assert!(available(&index));
+    fs::rename(p.root(), dir.path().join("moved")).unwrap();
+    checkout(p.root());
+    assert!(c.resume_tab(&items).is_none());
+    assert_eq!(
+        Editor::new(c.clone(), Action::Resume).action,
+        Action::Inspect
+    );
+}

@@ -239,14 +239,39 @@ to use, check the project path and confirm. Both actions require a Git
 project verified when the item was recorded. An older incident without
 that information stays local.
 
-#### Find related work
+#### Search History and Memory
 
-Browse recorded decisions and incidents in **Needs You → History**.
-To search the wording you kept for this Git project, run
-`ridge decisions --query "webhook retries"` in a Ridge tab. Try a
-distinctive word or code if a longer query misses. Search recognises
-some plural forms, such as `retry` and `retries`. It skips private
-notes, earlier versions and the rest of the transcript.
+With **Needs You** open, press **⌘F** on macOS or **Ctrl+Shift+F** on
+Linux. You can also click the search field in **History** or **Memory**.
+
+- **History** starts with recorded answers and resolved incidents.
+  Typing or applying a filter also includes open decisions and incidents,
+  and current decisions and lessons from projects with memory enabled.
+  Search matches questions, private notes, tab titles, project names and
+  kept wording. It does not scan entire conversations.
+- **Memory** searches the current project's kept wording. Use **Manage
+  saved** to search saved items across projects, including disabled ones.
+- Filter by type, agent and age (24 hours, 7 days or 30 days). When the
+  active tab belongs to a Git project, **This project** narrows a
+  cross-project search. Type another project's name to look for it.
+- Exact phrases rank first. Ridge also recognises some related terms
+  such as `deploy` and `rollout`, and a single spelling error in longer
+  English words. Use the arrow keys to select a result and **Enter** to
+  read it. **Escape** dismisses filter choices or clears the search.
+  **Related** shows links and earlier versions. Going back keeps your query.
+
+**Open tab** takes you to a live source when Ridge can identify it.
+For a closed Claude or Codex conversation, **Resume** is available when
+the original record and an unambiguous matching tab survive in Ridge's
+recent runs. Check the saved folder, command and permission settings
+before confirming. Ridge verifies the Git project again before opening
+a new tab. The provider may still need you to sign in or review access.
+
+These searches stay in the window. They never add private notes to the
+agent lookup. To see what a program can retrieve for this Git project,
+run `ridge decisions --query "webhook retries"` in a Ridge tab.
+
+#### Find related work
 
 When a question overlaps with a kept decision or lesson, Ridge previews
 the strongest match on the card. Select **Related** for up to three

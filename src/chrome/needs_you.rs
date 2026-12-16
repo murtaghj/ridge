@@ -248,6 +248,7 @@ impl LastLook {
             || menu.editor.is_some()
             || menu.related.is_some()
             || menu.view == super::inbox::View::Memory
+            || menu.search.active()
         {
             return;
         }
@@ -271,6 +272,7 @@ impl LastLook {
 }
 
 pub struct NeedsYouMenu {
+    pub search: super::inbox::search::Search,
     pub related: Option<super::inbox::related::Panel>,
     pub view: super::inbox::View,
     pub project: Option<crate::agent::memory::Project>,
@@ -304,7 +306,7 @@ impl NeedsYouMenu {
     /// Opens with the first row selected.
     pub fn new(items: Vec<ListItem>) -> NeedsYouMenu {
         let change_count = items.iter().filter(|i| matches!(i, ListItem::Row(_))).count();
-        let mut menu = NeedsYouMenu { related: None, manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
+        let mut menu = NeedsYouMenu { search: Default::default(), related: None, manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
         menu.selected = menu.rows().first().copied();
         menu
     }
@@ -933,7 +935,7 @@ impl DropdownLayout {
     /// Reuse the heading, the scroll cue or the empty line. Drawing and
     /// hit testing share these bounds even when the first card is a team.
     pub fn filters(&self, items: &[ListItem]) -> Option<[Rect; 2]> {
-        if matches!(items.first(), Some(ListItem::Nav(n)) if n.memory) { return None; }
+        if matches!(items.first(), Some(ListItem::Nav(n)) if n.memory || n.search.is_some_and(|s| s.active)) { return None; }
         let bar = if let Some(above) = self.above {
             // Keep the filter reachable while the header scrolls out.
             above

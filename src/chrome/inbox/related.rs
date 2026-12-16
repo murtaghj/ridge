@@ -342,7 +342,13 @@ impl Panel {
         if let Some(k) = current
             && root.record.is_some()
         {
-            root.context = format!("Kept wording  ·  {}", k.text);
+            let outcome = root.record.as_ref().and_then(|r| r.outcome.as_deref());
+            if outcome != Some(k.text.as_str()) {
+                if !root.context.is_empty() {
+                    root.context.push(' ');
+                }
+                root.context.push_str(&format!("Kept wording  ·  {}", k.text));
+            }
         }
         let mut out = vec![
             ListItem::Nav(Nav { memory: true, ..Default::default() }),

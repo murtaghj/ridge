@@ -134,6 +134,18 @@ pub enum Origin {
     Ridge,
 }
 
+impl Origin {
+    pub fn from_session(session: &str) -> Self {
+        if session.starts_with("claude-") {
+            Self::Claude
+        } else if session.starts_with("codex-") {
+            Self::Codex
+        } else {
+            Self::Ridge
+        }
+    }
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     pub revision: u64,
@@ -225,13 +237,7 @@ impl Memory {
                     if self.kept.iter().filter(|k| k.project == *p).count() >= LIMIT {
                         return Err("Project full. Retire an item in Memory first.");
                     }
-                    if record.session.starts_with("claude-") {
-                        Origin::Claude
-                    } else if record.session.starts_with("codex-") {
-                        Origin::Codex
-                    } else {
-                        Origin::Ridge
-                    }
+                    Origin::from_session(&record.session)
                 } else {
                     let i = self
                         .kept
