@@ -244,7 +244,14 @@ impl LastLook {
     }
 
     pub fn record(&mut self, menu: &NeedsYouMenu, layout: &DropdownLayout) {
-        if menu.review.is_some() || menu.editor.is_some() || menu.view == super::inbox::View::Memory { return; }
+        if menu.review.is_some()
+            || menu.editor.is_some()
+            || menu.related.is_some()
+            || menu.view == super::inbox::View::Memory
+            || menu.search.active()
+        {
+            return;
+        }
         for (i, rect) in layout.items.iter().enumerate() {
             if let ListItem::Entry(card) = &menu.items[layout.first + i]
                 && layout.shows(Rect { h: rect.h.min(105.0), ..*rect }) {
@@ -265,6 +272,8 @@ impl LastLook {
 }
 
 pub struct NeedsYouMenu {
+    pub search: super::inbox::search::Search,
+    pub related: Option<super::inbox::related::Panel>,
     pub view: super::inbox::View,
     pub project: Option<crate::agent::memory::Project>,
     pub manage_saved: bool,
@@ -297,7 +306,7 @@ impl NeedsYouMenu {
     /// Opens with the first row selected.
     pub fn new(items: Vec<ListItem>) -> NeedsYouMenu {
         let change_count = items.iter().filter(|i| matches!(i, ListItem::Row(_))).count();
-        let mut menu = NeedsYouMenu { manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
+        let mut menu = NeedsYouMenu { search: Default::default(), related: None, manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
         menu.selected = menu.rows().first().copied();
         menu
     }
@@ -349,6 +358,13 @@ impl NeedsYouMenu {
     pub fn opening(&self, now: Instant) -> Option<f32> {
         let t = now.saturating_duration_since(self.opened_at?).as_secs_f32() / 0.14;
         (t < 1.0).then(|| 1.0 - (1.0 - t).powi(3))
+    }
+
+    pub fn leave_related(&mut self) {
+        if let Some(panel) = self.related.take() {
+            self.offset = panel.offset;
+            self.invalidate_frame();
+        }
     }
 
     pub fn invalidate_frame(&mut self) {
@@ -919,7 +935,7 @@ impl DropdownLayout {
     /// Reuse the heading, the scroll cue or the empty line. Drawing and
     /// hit testing share these bounds even when the first card is a team.
     pub fn filters(&self, items: &[ListItem]) -> Option<[Rect; 2]> {
-        if matches!(items.first(), Some(ListItem::Nav(n)) if n.memory) { return None; }
+        if matches!(items.first(), Some(ListItem::Nav(n)) if n.memory || n.search.is_some_and(|s| s.active)) { return None; }
         let bar = if let Some(above) = self.above {
             // Keep the filter reachable while the header scrolls out.
             above
@@ -1276,7 +1292,7 @@ fn item_height(item: &ListItem, w: f32) -> f32 {
     type L = ListMetrics;
     match item {
         ListItem::Nav(nav) => nav.height(w),
-        ListItem::Entry(card) => card.height(),
+        ListItem::Entry(card) => card.height() + card.button_extra(w),
         ListItem::Header(_) | ListItem::Team(_) => L::HEADER_H,
         ListItem::Plan(view) => plan_height(view, w),
         ListItem::Row(row) => row_parts(Rect { x: 0.0, y: 0.0, w, h: 0.0 }, row).h,

@@ -234,8 +234,10 @@ impl App {
             && let Err(err) = sessions::mark_running(home) {
                 log::warn!("couldn't note that Ridge is running: {err}");
             }
+        let mut ctx = AppCtx::new(events, fonts, inbox);
+        ctx.inbox_sessions.refresh(&history);
         App {
-            ctx: AppCtx::new(events, fonts, inbox),
+            ctx,
             profile,
             windows: HashMap::new(),
             focus_order: Vec::new(),
@@ -524,6 +526,7 @@ impl App {
             if !quitting && !self.history_timer.due(Instant::now()) { return; }
             match self.profile.remember(&self.ctx.home, entry, &mut self.history) {
                 Ok(backup) => {
+                    self.ctx.inbox_sessions.refresh(&self.history);
                     self.history_pending = None;
                     self.history_timer = SaveTimer::default();
                     if backup.is_some() {
@@ -657,12 +660,15 @@ impl App {
             set_dock_badge(waiting);
         }
         let any_open = self.windows.values().any(TermWindow::needs_you_open);
-        let items = if any_open { with_plan(inbox_items(&rows, &self.ctx.inbox), self.plan_text()) } else { Vec::new() };
+        let items = if any_open {
+            self.ctx.inbox_sessions.sync(&rows, self.windows.values().flat_map(TermWindow::pane_ids));
+            with_plan(inbox_items(&rows, &self.ctx.inbox), self.plan_text())
+        } else { Vec::new() };
         for window in self.windows.values_mut() {
             window.keep_buttons_placed();
             window.set_board(waiting, awake);
             if window.needs_you_open() {
-                window.update_needs_you(items.clone(), &self.ctx.inbox);
+                window.update_needs_you(items.clone(), &self.ctx.inbox, &self.ctx.inbox_sessions);
             }
         }
     }
@@ -710,7 +716,7 @@ impl App {
             WindowOutcome::FilterNeedsYou(changes) => {
                 let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
-                    window.filter_needs_you(changes, items, &self.ctx.inbox);
+                    window.filter_needs_you(changes, items, &self.ctx.inbox, &self.ctx.inbox_sessions);
                 }
             },
             WindowOutcome::Followup { pane, ticket, text } => {

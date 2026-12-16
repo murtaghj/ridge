@@ -24,6 +24,7 @@ use crate::app::{DEFAULT_FONT_PT, LAUNCHED_AT, grid_size, origin};
 use crate::chrome::confirm::{CARD_SETTLE, CardLayout, CardInput, CardResponse, CloseScope, ConfirmCard, card_layout, card_response, running_programs};
 use crate::chrome::drag::{DetachPlan, DragEffect, DragMachine, DragState, detach_plan, display_order, reorder_index};
 use crate::agent::board::AgentRow;
+use crate::agent::memory::{Lookup, Project};
 use crate::chrome::draw::{AwakeIcon, StripView, draw_card, draw_history, draw_needs_you, draw_strip_layers};
 use crate::chrome::history_list::{self, HistoryMenu};
 use crate::chrome::slide::Slides;
@@ -99,6 +100,7 @@ pub struct AppCtx {
     pub theme: Theme,
     pub inbox: crate::agent::inbox::Inbox,
     pub last_look: crate::chrome::needs_you::LastLook,
+    pub inbox_sessions: crate::chrome::inbox::source::Sessions,
     pub home: PathBuf,
     gpu: Option<Rc<GpuContext>>,
     fonts: Option<SharedFonts>,
@@ -116,6 +118,7 @@ impl AppCtx {
             theme: Theme::dark(),
             inbox,
             last_look: Default::default(),
+            inbox_sessions: Default::default(),
             home: std::env::home_dir().unwrap_or_default(),
             gpu: None,
             fonts: None,
@@ -388,6 +391,8 @@ fn list_handles_paste(list: Option<&mut NeedsYouMenu>, action: Action, read: imp
     let (Some(menu), Action::Paste) = (list, action) else { return false };
     if let Some(editor) = menu.editor.as_mut() {
         if let Some(text) = read() { editor.insert(&text); }
+    } else if menu.search_enabled() && menu.search.focused {
+        if let Some(text) = read() { menu.search_text(&text); }
     } else if menu.typing().is_some() && let Some(text) = read() {
         menu.type_text(&text.lines().collect::<Vec<_>>().join(" "));
     }
@@ -651,11 +656,22 @@ impl TermWindow {
     /// Run title re-checks that are due.
     pub fn run_due(&mut self, now: Instant, app: &AppCtx) {
         self.apply_drag_position();
+        let memory = app.inbox.memory().filter(|_| app.inbox.memory_error.is_none());
+        for pane in self.tabs.iter_mut() {
+            pane.memory_lookup.take_if(|l| !l.current(memory, now));
+        }
         if !self.occluded
             && let Some(m) = self.needs_you.as_mut()
             && now >= m.age_wake
         {
             m.age_wake = now + std::time::Duration::from_secs(30);
+            if m.view == crate::chrome::inbox::View::Memory
+                && let Some(id) = self.active_id()
+                && self.tabs.active_item().memory_lookup.is_some()
+            {
+                let project = self.pane_project(id);
+                self.tabs.active_item_mut().memory_lookup.take_if(|l| !l.belongs_to(project.as_ref()));
+            }
             self.window.request_redraw();
         }
         if let Some(menu) = self.needs_you.as_mut()
@@ -845,9 +861,13 @@ impl TermWindow {
     pub fn pane_project(&self, id: PaneId) -> Option<crate::agent::memory::Project> {
         let pane = self.tabs.iter().find(|p| p.id() == id)?;
         let cwd = pane.foreground()?.cwd?;
-        let project = crate::agent::memory::Project::at(&cwd)?;
+        Self::project_at(pane, &cwd)
+    }
+
+    fn project_at(pane: &Pane, cwd: &Path) -> Option<Project> {
+        let project = Project::at(cwd)?;
         if let Some(session) = pane.status().session_cwd()
-            && crate::agent::memory::Project::at(Path::new(session))? != project {
+            && Project::at(Path::new(session))? != project {
             return None;
         }
         Some(project)
@@ -889,6 +909,8 @@ impl TermWindow {
             self.close_needs_you(None);
             return;
         }
+        // The scrollback find bar would otherwise consume keys intended for this overlay.
+        self.find = None;
         // Its first row selected only if it can be seen.
         let mut menu = NeedsYouMenu::opened(Vec::new(), size, anchor);
         menu.last_look = last_look.clone();
@@ -900,27 +922,49 @@ impl TermWindow {
         self.window.request_redraw();
     }
 
-    pub fn filter_needs_you(&mut self, changes: bool, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox) {
+    pub fn filter_needs_you(&mut self, changes: bool, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox, sessions: &crate::chrome::inbox::source::Sessions) {
         let Some(menu) = self.needs_you.as_mut() else { return };
-        if menu.view == crate::chrome::inbox::View::Memory || menu.changes_only == changes || menu.typing().is_some() { return; }
+        if menu.related.is_some()
+            || menu.view == crate::chrome::inbox::View::Memory
+            || menu.search.active()
+            || menu.changes_only == changes
+            || menu.typing().is_some()
+        {
+            return;
+        }
         menu.show_changes(changes);
-        self.update_needs_you(items, inbox);
+        self.update_needs_you(items, inbox, sessions);
         self.window.request_redraw();
     }
 
     /// Keep an open list current.
-    pub fn update_needs_you(&mut self, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox) {
+    pub fn update_needs_you(&mut self, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox, sessions: &crate::chrome::inbox::source::Sessions) {
         let Some(menu) = self.needs_you.as_mut() else { return };
         let count = menu.change_count;
-        let mut items = if menu.view == crate::chrome::inbox::View::Memory {
-            if menu.manage_saved {
-                crate::chrome::inbox::manage_saved(inbox)
-            } else {
-                crate::chrome::inbox::memory_items(inbox, menu.project.as_ref())
+        let mut items = menu.contents(items, inbox);
+        if menu.view == crate::chrome::inbox::View::Memory && !menu.manage_saved
+            && menu.related.is_none() && !menu.search.active()
+            && let Some(pane) = self.tabs.get_mut(self.tabs.active())
+        {
+            let memory = inbox.memory().filter(|_| inbox.memory_error.is_none());
+            let now = Instant::now();
+            pane.memory_lookup.take_if(|l| !l.current(memory, now) || !l.belongs_to(menu.project.as_ref()));
+            if let Some(lookup) = &pane.memory_lookup {
+                for item in &mut items {
+                    if let ListItem::Entry(card) = item
+                        && let Some((_, crate::agent::memory::Edit::Project(p, _))) = &card.memory
+                        && lookup.belongs_to(Some(p))
+                    {
+                        card.background = lookup.label(now);
+                        break;
+                    }
+                }
             }
-        } else {
-            menu.filtered(items)
-        };
+        }
+        if matches!(menu.view, crate::chrome::inbox::View::History | crate::chrome::inbox::View::Memory)
+            && menu.related.is_none() && !menu.manage_saved {
+            sessions.attach(&mut items);
+        }
         let size: LogicalSize<f32> = self.window.inner_size().to_logical(self.scale as f64);
         crate::chrome::card_text::prepare(&mut items, &menu.items, size.width, self.scale, &self.cache);
         if menu.items == items && count == menu.change_count { return; }
@@ -1443,6 +1487,21 @@ impl TermWindow {
             let edit = menu.editor.as_mut()?;
             if edit.action == Act::Inspect {
                 cancel = true;
+            } else if edit.action == Act::Resume {
+                let session = edit.card.session.clone();
+                if let Some(tab) = edit.card.resume_tab(&menu.items) {
+                    if let Ok(pane) = Pane::spawn(self.grid(), app.proxy.clone(), None, tab.cwd.as_deref()) {
+                        self.close_needs_you(None);
+                        app.inbox_sessions.started(session, pane.id());
+                        self.restore_pane(&pane, &tab, None);
+                        self.change_tabs(app, |t| t.insert_after_active(pane));
+                    } else if let Some(edit) = self.needs_you.as_mut()?.editor.as_mut() {
+                        edit.warning = Some("Could not open a tab for the saved session.");
+                    }
+                } else {
+                    edit.warning = Some("The project or session changed. Check the original tab.");
+                }
+                return Some(WindowOutcome::Nothing);
             } else if edit.confirming() || edit.sharing() {
                 if let Some((revision, op)) = &edit.card.memory
                     && edit.limit_warning().is_none() && (edit.confirming() || !edit.draft.trim().is_empty()) {
@@ -1506,6 +1565,28 @@ impl TermWindow {
         Some(WindowOutcome::Nothing)
     }
 
+    fn find_in_inbox(&mut self, app: &mut AppCtx) {
+        use crate::chrome::inbox::{View, search::Hit};
+        let Some(menu) = self.needs_you.as_ref() else { return };
+        if menu.editor.is_some() || menu.review.is_some() || menu.typing().is_some() {
+            return;
+        }
+        let history = !matches!(menu.view, View::Memory | View::History);
+        let project = if history {
+            app.inbox.refresh();
+            self.active_pane().and_then(|id| self.pane_project(id))
+        } else { None };
+        let Some(menu) = self.needs_you.as_mut() else { return };
+        menu.leave_related();
+        if history {
+            menu.project = project;
+            menu.view = View::History;
+            menu.manage_saved = false;
+        }
+        menu.search_click(Hit::Field);
+        self.window.request_redraw();
+    }
+
     fn needs_you_input(&mut self, event: &WindowEvent, app: &mut AppCtx) -> Option<WindowOutcome> {
         if self.needs_you.as_ref()?.editor.is_some() {
             return self.inbox_input(event,app);
@@ -1544,7 +1625,10 @@ impl TermWindow {
         // The overlay owns text and drops. No paths or IME commits
         // should reach the shell behind it.
         if let WindowEvent::Ime(Ime::Commit(text)) = event {
-            if menu.typing().is_some() {
+            if menu.search_enabled() && menu.search.focused {
+                menu.search_text(text);
+                self.window.request_redraw();
+            } else if menu.typing().is_some() {
                 menu.reveal_editor(size, anchor);
                 menu.type_text(&text.lines().collect::<Vec<_>>().join(" "));
                 self.window.request_redraw();
@@ -1567,8 +1651,43 @@ impl TermWindow {
                 }
                 // Nothing typed here reaches the shell, releases included.
                 self.swallow_release = Some(event.physical_key);
-                if match_shortcut(&event.key_without_modifiers(), self.mods, cfg!(target_os = "macos")) == Some(Action::Paste) {
-                    return Some(self.menu_action(Action::Paste, app));
+                if let Some(action @ (Action::Paste | Action::Find)) =
+                    match_shortcut(&event.key_without_modifiers(), self.mods, cfg!(target_os = "macos"))
+                {
+                    return Some(self.menu_action(action, app));
+                }
+                if menu.search_enabled() && menu.search.focused {
+                    use crate::chrome::inbox::{Action as Act, Editor, search::Hit};
+                    match &event.logical_key {
+                        Key::Named(NamedKey::Escape) if event.repeat => {}
+                        Key::Named(NamedKey::Escape) if menu.search.open.is_some() => menu.search_click(Hit::Field),
+                        Key::Named(NamedKey::Escape) if menu.search.active() => menu.search_click(Hit::Reset),
+                        Key::Named(NamedKey::Escape | NamedKey::Tab) => {
+                            menu.search.focused = false;
+                            menu.search.open = None;
+                        }
+                        Key::Named(NamedKey::Backspace) => {
+                            menu.search.backspace(self.mods.super_key() || self.mods.control_key());
+                            menu.search_changed();
+                        }
+                        Key::Named(NamedKey::ArrowLeft) => menu.horizontal(-1, size, anchor),
+                        Key::Named(NamedKey::ArrowRight) => menu.horizontal(1, size, anchor),
+                        Key::Named(NamedKey::ArrowUp) => menu.step(-1, size, anchor),
+                        Key::Named(NamedKey::ArrowDown) => menu.step(1, size, anchor),
+                        Key::Named(NamedKey::Enter) => {
+                            if !event.repeat && menu.presented() && let Some(c) = menu.selected_entry() {
+                                menu.editor = Some(Editor::new(c.clone(), Act::Inspect));
+                                menu.invalidate_frame();
+                            }
+                        }
+                        Key::Character(_) | Key::Named(NamedKey::Space)
+                            if !self.mods.super_key() && !self.mods.control_key() => {
+                                menu.search_text(event.text.as_deref().unwrap_or_default());
+                            }
+                        _ => {}
+                    }
+                    self.window.request_redraw();
+                    return Some(WindowOutcome::Nothing);
                 }
                 if menu.typing().is_some() {
                     menu.reveal_editor(size, anchor);
@@ -1608,12 +1727,17 @@ impl TermWindow {
                         self.close_needs_you(pane);
                         return Some(pane.map_or(WindowOutcome::Nothing, WindowOutcome::JumpTo));
                     },
+                    Key::Named(NamedKey::Escape) if menu.related.is_some() => menu.leave_related(),
+                    Key::Named(NamedKey::Escape) if menu.search.active() => {
+                        menu.search = Default::default();
+                        menu.search_changed();
+                    }
                     Key::Named(NamedKey::Escape) => self.close_needs_you(None),
                     Key::Character(ref c) if menu.presented() && !event.repeat && !self.mods.intersects(ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT) => {
                         if c.eq_ignore_ascii_case("r") && let Some(card) = menu.selected_entry() {
                             use crate::chrome::inbox::{Action as Act, Editor};
                             let action = if card.direct { Act::Reply }
-                                else if card.pane.is_some() && card.record.as_ref().is_none_or(|r|r.kind==crate::agent::inbox::Kind::Decision && r.outcome.is_none()) { Act::Draft }
+                                else if card.pane.is_some() && card.memory.is_none() && card.record.as_ref().is_none_or(|r|r.kind==crate::agent::inbox::Kind::Decision && r.outcome.is_none()) { Act::Draft }
                                 else { Act::Inspect };
                             menu.editor = Some(Editor::new(card.clone(),action));
                             menu.invalidate_frame();
@@ -1654,14 +1778,23 @@ impl TermWindow {
                     use crate::chrome::inbox::{Action as Act, Editor};
                     match &menu.items[layout.first + k] {
                         ListItem::Nav(nav) => {
+                            if let Some(bar) = nav.search
+                                && let Some(hit) = bar.layout(&menu.search, *rect).hit(x, y)
+                            {
+                                self.needs_you.as_mut()?.search_click(hit);
+                                self.window.request_redraw();
+                                return Some(WindowOutcome::Nothing);
+                            }
                             if let Some((view, _, _)) = nav.tabs(*rect).into_iter().find(|(_, _, r)| r.contains(x, y)) {
-                                let project = if view == crate::chrome::inbox::View::Memory {
+                                let project = if matches!(view, crate::chrome::inbox::View::Memory | crate::chrome::inbox::View::History) {
                                     app.inbox.refresh();
                                     self.active_pane().and_then(|id| self.pane_project(id))
                                 } else { None };
                                 let menu = self.needs_you.as_mut()?;
                                 menu.project = project;
+                                menu.related = None;
                                 menu.manage_saved = false;
+                                menu.search = Default::default();
                                 menu.view = view;
                                 menu.show_changes(false);
                                 menu.offset = 0.0;
@@ -1677,8 +1810,53 @@ impl TermWindow {
                                 .find(|(_, r)| r.contains(x, y) && layout.shows(*r))
                                 .map_or(Act::Inspect, |(a, _)| a);
                             let card = card.clone();
+                            if let Some(menu) = self.needs_you.as_mut() {
+                                menu.search.open = None;
+                            }
                             self.window.request_redraw();
                             match action {
+                                Act::Related => {
+                                    app.inbox.refresh();
+                                    let menu = self.needs_you.as_mut()?;
+                                    menu.related = crate::chrome::inbox::related::Panel::open(
+                                        &card,
+                                        menu.offset,
+                                    );
+                                    menu.offset = 0.0;
+                                    menu.invalidate_frame();
+                                }
+                                Act::Back => self.needs_you.as_mut()?.leave_related(),
+                                Act::Browse | Act::Hide => {
+                                    let menu = self.needs_you.as_mut()?;
+                                    if let Some(panel) = &mut menu.related {
+                                        if action == Act::Browse {
+                                            panel.browse = true;
+                                        } else {
+                                            panel.hide(&card);
+                                        }
+                                    }
+                                    menu.invalidate_frame();
+                                }
+                                Act::UseDraft
+                                | Act::Link
+                                | Act::Conflict
+                                | Act::Supersede
+                                | Act::Unlink => {
+                                    app.inbox.refresh();
+                                    let menu = self.needs_you.as_mut()?;
+                                    if let Some(panel) = &menu.related
+                                        && let Some(memory) = app.inbox.memory()
+                                        && app.inbox.memory_error.is_none()
+                                        && let Some(editor) =
+                                            panel.editor(&menu.items, &card, action, memory)
+                                    {
+                                        if action == Act::UseDraft {
+                                            menu.leave_related();
+                                        }
+                                        menu.editor = Some(editor);
+                                    }
+                                    menu.invalidate_frame();
+                                }
                                 Act::Open => {
                                     if let Some(pane) = card.pane {
                                         self.close_needs_you(Some(pane));
@@ -1688,6 +1866,7 @@ impl TermWindow {
                                 Act::Manage => {
                                     let menu = self.needs_you.as_mut()?;
                                     menu.manage_saved = !menu.manage_saved;
+                                    menu.search = Default::default();
                                     menu.offset = 0.0;
                                     menu.invalidate_frame();
                                 }
@@ -1989,11 +2168,14 @@ impl TermWindow {
                     let p = peer.project(self.tabs.get(i)?.foreground()?.pid)?;
                     (self.pane_project(id)? == p).then_some(p)
                 };
-                let rows = project().and_then(|p| {
-                    let answer = app.inbox.memory_request(&p, term.as_deref());
-                    (project()? == p).then_some(answer)
+                let response = project().and_then(|p| {
+                    let answer = app.inbox.memory_answer(&p, term.as_deref())?;
+                    (project()? == p).then_some((p, answer))
                 });
-                reply.send(rows.as_deref().unwrap_or("[]"));
+                let sent = reply.send(response.as_ref().map_or("[]", |(_, a)| a.json.as_str()));
+                if let Some(pane) = self.tabs.get_mut(i) {
+                    Lookup::observe(&mut pane.memory_lookup, response, sent, Instant::now());
+                }
             }
             PaneEvent::Wakeup => {
                 if active {
@@ -2339,6 +2521,10 @@ impl TermWindow {
     /// first. The list handles Paste and gives way to other menu actions.
     pub fn menu_action(&mut self, action: Action, app: &mut AppCtx) -> WindowOutcome {
         if self.confirm.is_some() || !self.drag.is_idle() {
+            return WindowOutcome::Nothing;
+        }
+        if action == Action::Find && self.needs_you.is_some() {
+            self.find_in_inbox(app);
             return WindowOutcome::Nothing;
         }
         if self.tab_search.is_some() && action != Action::SearchTabs {
@@ -2806,7 +2992,14 @@ impl TermWindow {
         self.title_due.remove(&id);
         self.last_poll.insert(id, Instant::now());
         let Some(pane) = self.tabs.iter_mut().find(|p| p.id() == id) else { return };
-        let Some(mut fg) = pane.foreground() else { return };
+        let Some(mut fg) = pane.foreground() else {
+            pane.memory_lookup = None;
+            return;
+        };
+        if pane.memory_lookup.is_some() {
+            let project = fg.cwd.as_deref().and_then(|cwd| Self::project_at(pane, cwd));
+            pane.memory_lookup.take_if(|l| !l.belongs_to(project.as_ref()));
+        }
         let agent = agent_name(&fg.args, DEFAULT_AGENTS);
         let only_shell = fg.pid as u32 == pane.shell_pid();
         if agent.as_deref() == Some("codex") && let Some(cwd) = pane.status().session_cwd() {

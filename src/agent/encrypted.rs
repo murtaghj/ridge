@@ -642,6 +642,7 @@ mod tests {
         };
         log.memory.kept.push(crate::agent::memory::Kept {
             id: 1,
+            lesson: false,
             project: p.clone(),
             text: "initial".into(),
             via: crate::agent::memory::Origin::Codex,
@@ -678,6 +679,8 @@ mod tests {
             .edit_memory(3, &Edit::Project(p.clone(), true), "")
             .unwrap();
         assert!(inbox.lookup(&p, "").contains(SECRET));
+        assert!(!inbox.lookup(&p, "").contains("initial"));
+        assert_eq!(inbox.memory().unwrap().connections.history(1).next().unwrap().text, "initial");
         drop(inbox);
         no_plaintext(&directory(home).unwrap());
         assert!(

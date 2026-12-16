@@ -17,6 +17,24 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+## Check related decisions and lessons
+
+Use a disposable Git project and open two sessions. Answer a decision
+and keep “Enable webhook retries” from History. Resolve a test incident.
+Select **Keep lesson**, check the draft is blank and save “Check webhook
+signatures before retrying delivery”. In the other tab, run
+`ridge decisions --query webhook`. Check the response includes both
+reviewed items and excludes the private resolution and question.
+
+Have the other session ask “Should I disable webhook retries?” Open
+**Related** and choose **Use as draft**. Check that it opens the original
+question with an editable draft. Cancel it. Pin and answer the question,
+then keep “Disable webhook retries”. From this newer decision flag a
+conflict with the old one and link the lesson. Supersede the older
+decision. Check the link and earlier version survive a restart, only the
+current answer and lesson appear in lookups, and turning memory off
+removes the matches. Repeat in an encrypted profile.
+
 ## Exercise encrypted storage
 
 For the isolated command-line checks on macOS or Linux, build the binary and
@@ -134,6 +152,27 @@ with an encrypted profile.
 5. Turn memory off. Use **Manage saved** to retire the decision. Re-enable
    memory and verify the result is empty and the original History answer
    remains.
+
+### Check whether incident lessons help
+
+1. Resolve a test incident with “Added a row count check against the
+   manifest. Private trace TEST-42.” Open **Keep lesson** in History.
+   Check the proposed sentence contains no trace, then cancel and verify
+   that the lookup is still empty. Reopen it, edit and confirm.
+2. Run `ridge decisions --query "row count"` in the same project. Check
+   the edited sentence, the count in **Memory → This project**, and the
+   absence of the private trace. No count should appear in a fresh tab.
+   Disable memory for this project and check the original count clears.
+3. Re-enable memory. Report “Export manifest mismatch” and “Manifest
+   connection error” as failures. Only the first should preview the lesson.
+   Resolving it should remove the preview.
+
+For a week of normal use, tally suggestions shown and hidden, drafts
+kept as written or edited, and concrete repeats avoided. Count a repeat
+only when you saw a lesson prevent a redundant question or failed retry.
+Keep the tally locally without recording queries or incident details.
+Aim for at least three avoided repeats and fewer than one in three
+suggestions hidden. With too few examples, extend the trial.
 
 ## Native checks before wider distribution
 

@@ -53,18 +53,27 @@ pub fn prepare(
             if let ListItem::Entry(card) = &mut remaining[0] {
                 card.measured = (width.to_bits(),scale.to_bits());
                 if let Some(ListItem::Entry(old)) = previous.get(i)
-                    && old.measured == card.measured && old.message == card.message && old.context == card.context {
+                    && old.measured == card.measured && old.message == card.message && old.context == card.context
+                    && old.subject_weight() == card.subject_weight() && old.background == card.background {
                     card.lines.clone_from(&old.lines);
                     card.subject_lines = old.subject_lines;
+                    card.background_lines.clone_from(&old.background_lines);
                     continue;
                 }
                 let room = (width - 40.0).max(1.0);
-                let font = Font { face: Face::Interface, cache, scale, size: L::OPTION_PX };
+                let font = Font { face: Face::Interface, cache, scale, size: L::OPTION_PX, weight: 400 };
+                let subject = Font { weight: card.subject_weight(), ..font };
                 let has_context = !card.context.is_empty() && card.context != card.message;
-                card.lines = font.wrap(&card.message,room,room,if has_context {2} else {4},false);
+                card.lines = subject.wrap(&card.message,room,room,if has_context {2} else {4},false);
                 card.subject_lines = card.lines.len();
                 if has_context {
                     card.lines.extend(font.wrap(&card.context,room,room,2,false));
+                }
+                if !card.background.is_empty() {
+                    let hint = Font { size: L::DETAIL_PX, ..font };
+                    card.background_lines = hint.wrap(&card.background, room, room, 2, false);
+                } else {
+                    card.background_lines.clear();
                 }
                 continue;
             }
@@ -130,6 +139,7 @@ impl CardText {
         let width = card_width - L::TEXT_X - L::TEXT_RIGHT;
         let text = Font {
             face: Face::Interface,
+            weight: 400,
             cache,
             scale,
             size: L::OPTION_PX,
@@ -218,6 +228,7 @@ impl CardText {
 pub fn review_lines(cache: &GlyphCache, text: &str, scale: f32, room: f32) -> Vec<String> {
     Font {
         face: Face::Interface,
+        weight: 400,
         cache,
         scale,
         size: L::OPTION_PX,
@@ -227,6 +238,7 @@ pub fn review_lines(cache: &GlyphCache, text: &str, scale: f32, room: f32) -> Ve
 
 struct Font<'a> {
     face: Face,
+    weight: u16,
     cache: &'a GlyphCache,
     scale: f32,
     size: f32,
@@ -257,7 +269,7 @@ impl Font<'_> {
         keep_end: bool,
     ) -> (Vec<String>, bool) {
         let text = text.trim();
-        let glyphs = text_widths(self.face, self.cache, text, self.size * self.scale, 400);
+        let glyphs = text_widths(self.face, self.cache, text, self.size * self.scale, self.weight);
         let mut lines = Vec::new();
         let mut start = 0;
         while start < glyphs.len() && lines.len() < max {
@@ -277,7 +289,7 @@ impl Font<'_> {
                 end += 1;
             }
             if end < glyphs.len() && lines.len() + 1 == max {
-                let mut left = room - self.width("…", 400) * self.scale;
+                let mut left = room - self.width("…", self.weight) * self.scale;
                 if keep_end {
                     let mut tail = glyphs.len();
                     while tail > start && glyphs[tail - 1].1 <= left {
@@ -325,9 +337,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decision_lines_fit_at_the_weight_used_to_draw_them() {
+        let cache = GlyphCache::new(13.0, 2.0);
+        let text = "Which version should the new parcel export contract use, and what exact field order do you want for it?";
+        let font = Font { face: Face::Interface, cache: &cache, scale: 2.0, size: L::OPTION_PX, weight: 500 };
+        for room in [244.0, 548.0, 608.0] {
+            let lines = font.wrap(text, room, room, 4, false);
+            assert_eq!(lines.join(" "), text);
+            assert!(lines.iter().all(|line| font.width(line, 500) <= room));
+        }
+        let preview = font.wrap(text, 244.0, 244.0, 1, false);
+        assert!(preview[0].ends_with('…'));
+        assert!(font.width(&preview[0], 500) <= 244.0);
+    }
+
+    #[test]
     fn permission_details_use_fixed_pitch_and_wrap_at_the_drawn_width() {
         let cache = GlyphCache::new(13.0, 2.0);
-        let command = Font { face: Face::Command, cache: &cache, scale: 2.0, size: L::DETAIL_PX };
+        let command = Font { face: Face::Command, cache: &cache, scale: 2.0, size: L::DETAIL_PX, weight: 400 };
         assert_eq!(command.width("iiii", 400), command.width("WWWW", 400));
         let text = "git diff -- src/über-long-folder/file.rs --stat";
         let lines = command.wrap(text, 130.0, 130.0, usize::MAX, false);

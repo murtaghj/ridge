@@ -746,7 +746,7 @@ pub fn draw_needs_you(
         if !reading && !confirm {
             let warning = edit.limit_warning().or(edit.warning);
             let hint = warning.unwrap_or(match edit.action {
-                Action::Keep | Action::Replace => "Up to 800 bytes. Use ⌘/Ctrl + Backspace to clear.",
+                Action::Keep | Action::Lesson | Action::Replace => "Up to 800 bytes. Use ⌘/Ctrl + Backspace to clear.",
                 Action::Draft => "Copies your draft and opens the tab. Review and paste it there to send.",
                 Action::Reply => "Sends a new message to this Codex conversation.",
                 Action::Record => "Saved in local history. Reply to the agent separately in its tab.",
@@ -859,6 +859,51 @@ pub fn draw_needs_you(
                     }
                     centred_label(cache, &label, if selected { palette::active_title() } else { palette::title() }, bounds, s, frame);
                 }
+                if let Some(bar) = nav.search {
+                    use super::inbox::search::Hit;
+                    let search = &menu.search;
+                    let parts = bar.layout(search, *rect);
+                    let field = parts.field;
+                    let cy = field.centre().1;
+                    let focus = search.focused && search.open.is_none();
+                    let ink = if focus { palette::working() } else { palette::title() };
+                    frame.rects.push(rounded(field, if focus { ink } else { palette::pill_edge() }, 10.0));
+                    frame.rects.push(rounded(Rect { x:field.x+1.0, y:field.y+1.0, w:field.w-2.0, h:field.h-2.0 }, palette::inset(), 9.0));
+                    draw_icon(Icon::Search, Rect { x:field.x+12.0, y:cy-8.0, w:16.0, h:16.0 }, ink, s, cache, frame);
+                    let start = field.x + 37.0;
+                    let mut end = field.right() - 12.0;
+                    if let Some(reset) = parts.reset {
+                        draw_icon(Icon::Close, centred(reset, 12.0), palette::title(), s, cache, frame);
+                        let count = format!("{} of {}",bar.hits, bar.total);
+                        end = reset.x - 2.0;
+                        end -= list_line(cache,s,&[run(&count,palette::title(),400)],small,start,cy,end,true,&mut frame.glyphs) + 10.0;
+                    }
+                    let typed = if search.query.is_empty() {
+                        let prompt = if end-start < 225.0 { "Search" }
+                            else if bar.memory { "Search saved decisions and lessons" }
+                            else if end-start < 342.0 { "Search decisions and incidents" }
+                            else { "Search decisions, incidents and lessons" };
+                        line(cache,s,&[run(prompt,palette::title(),400)],14.0*s,start+2.0,cy,end,&mut frame.glyphs);
+                        0.0
+                    } else {
+                        let tail = super::card_text::draft_tail(cache,&search.query,14.0*s,(end-start-3.0).max(0.0)*s);
+                        list_line(cache,s,&[run(&tail,palette::active_title(),400)],14.0*s,start,cy,end,false,&mut frame.glyphs)
+                    };
+                    if focus {
+                        frame.rects.push(rounded(Rect { x:start+typed, y:cy-8.0, w:1.5, h:16.0 }, ink, 0.6));
+                    }
+                    for (bounds,hit,label,selected) in parts.buttons {
+                        let fill = if selected { palette::row_selected() } else { palette::hover_button() };
+                        let fg = if selected { palette::working() } else { palette::card_body() };
+                        frame.rects.push(rounded(bounds,fill,8.0));
+                        let chevron = matches!(hit,Hit::Filter(_)) && bounds.w >= 101.0;
+                        let area = if chevron {
+                            draw_icon(Icon::ChevronDown, Rect { x:bounds.right()-21.0, y:bounds.centre().1-6.0,w:12.0,h:12.0 },fg,s,cache,frame);
+                            Rect { w:bounds.w-16.0,..bounds }
+                        } else { bounds };
+                        centred_text(cache,label,fg,area,small,s,frame);
+                    }
+                }
                 if let Some(summary) = nav.filter_summary(menu.change_count, rect.w) {
                     let cy = rect.y + rect.h - if nav.unsaved { 48.0 } else { 20.0 };
                     line(cache, s, &[run(&summary, palette::card_body(), 400)], by, rect.x + 2.0, cy, rect.right(), &mut frame.glyphs);
@@ -892,10 +937,20 @@ pub fn draw_needs_you(
                     list_line(cache, s, &[run(&card.age(), palette::title(), 400)], by, x, cy, right, true, &mut frame.glyphs)
                 };
                 frame.rects.push(dot(x + 4.0, cy, accent));
+                let title = if rect.w < 420.0
+                    && matches!(card.related, super::inbox::related::Role::Target { .. })
+                {
+                    card.title.split_once("  ·  ").map_or(card.title.as_str(), |(kind, _)| kind)
+                } else {
+                    &card.title
+                };
                 line(
                     cache,
                     s,
-                    &[run(&card.label(), accent, 600), run(&format!("    ·    {}", card.title), palette::title(), 400)],
+                    &[
+                        run(&card.label(), accent, 600),
+                        run(&format!("    ·    {title}"), palette::title(), 400),
+                    ],
                     by,
                     x + 16.0,
                     cy,
@@ -906,15 +961,24 @@ pub fn draw_needs_you(
                     let (ink, weight) = if k >= card.subject_lines {
                         (palette::card_body(), 400)
                     } else {
-                        (palette::active_title(), if card.record.is_some() || card.suggested { 500 } else { 400 })
+                        (palette::active_title(), card.subject_weight())
                     };
                     line(cache, s, &[run(text, ink, weight)], px, x, rect.y + 53.0 + 21.0 * k as f32, right, &mut frame.glyphs);
                 }
-                if !card.background.is_empty() {
-                    line(cache, s, &[run(&card.background, palette::working(), 400)], by, x, rect.y + rect.h - 72.0, right, &mut frame.glyphs);
+                for (k, text) in card.background_lines.iter().rev().enumerate() {
+                    line(
+                        cache,
+                        s,
+                        &[run(text, palette::working(), 400)],
+                        by,
+                        x,
+                        rect.y + rect.h - 72.0 - card.button_extra(rect.w) - 21.0 * k as f32,
+                        right,
+                        &mut frame.glyphs,
+                    );
                 }
                 for (action, bounds) in card.actions(*rect) {
-                    let primary = matches!(action, Action::Reply | Action::Acknowledge | Action::Keep | Action::Enable);
+                    let primary = matches!(action, Action::Reply | Action::Acknowledge | Action::Keep | Action::Lesson | Action::UseDraft | Action::Enable);
                     let (bg, ink) = if primary { (accent, palette::close_button_text()) } else { (palette::deny_button(), palette::active_title()) };
                     frame.rects.push(rounded(bounds, bg, 8.0));
                     centred_label(cache, super::inbox::Card::action_label(action, bounds.w), ink, bounds, s, frame);

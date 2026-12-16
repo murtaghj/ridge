@@ -19,7 +19,7 @@ pub const USAGE: &str = "usage:
   ridge codex [options] [prompt]      open Codex with the Ridge integration
   ridge claude budget [LIMIT_USD [--spent MONTH_TO_DATE_USD] | off]
                                       view or configure a local monthly estimate
-  ridge decisions [--query <text>]    read kept decisions for this project as JSON
+  ridge decisions [--query <text>]    read kept decisions and lessons as JSON
   ridge notify <text>                 say this tab needs you
   ridge status working                show the tab as working
   ridge status done                   mark the end of a turn

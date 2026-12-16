@@ -93,6 +93,7 @@ pub struct Pane {
     /// Window visits and direct input, including answers from Needs You.
     /// Kept on the pane so it follows a tab across windows. Never persisted.
     pub(crate) last_interaction: Option<std::time::Instant>,
+    pub(crate) memory_lookup: Option<crate::agent::memory::Lookup>,
 }
 
 /// What a pane's child sees: the terminal's identity, and (when Ridge is
@@ -179,6 +180,7 @@ impl Pane {
             status: Default::default(),
             carried_name: None,
             last_interaction: None,
+            memory_lookup: None,
         })
     }
 

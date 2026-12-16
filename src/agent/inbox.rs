@@ -250,9 +250,7 @@ impl Log {
             return;
         }
         // A retained decision may outlive a cleared history file.
-        if let Some(last) = self.memory.kept.iter().map(|k| k.id).max() {
-            self.next = self.next.max(last);
-        }
+        self.next = self.next.max(self.memory.high_water());
         self.next += 1;
         self.entries.push(Record {
             id: self.next,
@@ -448,22 +446,19 @@ impl Inbox {
     }
 
     pub fn memory_request(&self, project: &Project, query: Option<&str>) -> String {
-        let answer = |memory: &Memory| match query {
-            Some(q) => memory.query(project, q),
-            None if memory.enabled(project) && project.current() => "true".to_string(),
-            _ => "[]".into(),
-        };
+        self.memory_answer(project, query).map_or_else(|| "[]".into(), |a| a.json)
+    }
+
+    pub(crate) fn memory_answer(&self, project: &Project, query: Option<&str>) -> Option<super::memory::Answer> {
         match &self.store {
             #[cfg(unix)]
             Store::Legacy(dir) => {
-                let Ok(_guard) = lock(dir) else {
-                    return "[]".into();
-                };
-                read_memory(dir).map_or_else(|_| "[]".into(), |m| answer(&m))
+                let _guard = lock(dir).ok()?;
+                read_memory(dir).ok()?.answer(project, query)
             }
             #[cfg(unix)]
-            Store::Encrypted(_) => answer(&self.log.memory),
-            _ => "[]".into(),
+            Store::Encrypted(_) => self.log.memory.answer(project, query),
+            _ => None,
         }
     }
 
@@ -508,10 +503,20 @@ impl Inbox {
             }
             let mut next = self.log.memory.clone();
             next.apply(edit, text, &self.log.entries)?;
+            if next == self.log.memory {
+                return Ok(());
+            }
+            if !next.valid() {
+                return Err(FAILED);
+            }
             let bytes = serde_json::to_vec(&next).map_err(|_| FAILED)?;
             // Leave space for turning projects off even after a large save.
             let limit = match edit {
-                Edit::Keep(..) | Edit::Replace(..) => MAX_LOG - 64 * 1024,
+                Edit::Keep(..)
+                | Edit::Replace(..)
+                | Edit::Lesson(..)
+                | Edit::Link(..)
+                | Edit::Supersede(..) => MAX_LOG - 64 * 1024,
                 _ => MAX_LOG,
             };
             if bytes.len() > limit
@@ -548,9 +553,7 @@ impl Inbox {
             #[cfg(unix)]
             Store::Legacy(dir) => {
                 _lock = lock(dir)?;
-                let mut log = read_history(dir)?;
-                log.memory = self.log.memory.clone();
-                log
+                read(dir)?
             }
             _ => self.log.clone(),
         };
@@ -598,6 +601,10 @@ impl Inbox {
 
     pub fn suggestion_dismissed(&self, pane: PaneId, update: u64) -> bool {
         self.seen.get(&pane).is_some_and(|turn| turn.id == update && turn.dismissed)
+    }
+
+    pub fn origin(&self, pane: PaneId, update: u64) -> Option<&Project> {
+        self.origins.get(&pane).filter(|(turn, _)| *turn == update).map(|(_, p)| p)
     }
 
     pub fn pin_from(
@@ -672,7 +679,7 @@ impl Inbox {
             } in &batch
             {
                 if update.failure {
-                    log.add(Kind::Incident, session, title, &update.summary.text, None);
+                    log.add(Kind::Incident, session, title, &update.summary.text, project.clone());
                 }
                 for text in &update.summary.decisions {
                     log.add(Kind::Decision, session, title, text, project.clone());
@@ -801,8 +808,21 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Resul
     ))?)
 }
 
+// A concurrently spawning child can still hold a duplicate of the file
+// description until exec. Release our lock at the end of the transaction
+// instead of waiting for the last descriptor to close.
 #[cfg(unix)]
-pub(super) fn lock(dir: &Path) -> io::Result<std::fs::File> {
+pub(super) struct InboxLock(std::fs::File);
+
+#[cfg(unix)]
+impl Drop for InboxLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn lock(dir: &Path) -> io::Result<InboxLock> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -814,5 +834,19 @@ pub(super) fn lock(dir: &Path) -> io::Result<std::fs::File> {
         return Err(io::Error::other("unsafe inbox lock"));
     }
     file.try_lock()?;
-    Ok(file)
+    Ok(InboxLock(file))
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn completed_inbox_transaction_releases_lock_even_with_a_duplicate_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = lock(dir.path()).unwrap();
+    let duplicate = guard.0.try_clone().unwrap();
+    assert!(lock(dir.path()).is_err());
+    drop(guard);
+    let next = lock(dir.path()).unwrap();
+    drop(duplicate);
+    assert!(lock(dir.path()).is_err());
+    drop(next);
 }

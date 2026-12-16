@@ -1,5 +1,8 @@
-//! Only reviewed answers can become project memory. No transcript or
+//! Only reviewed answers and lessons become project memory. No transcript or
 //! request text is part of the query result.
+use super::connections::{Connections, Relation};
+mod lookup;
+pub(crate) use lookup::Lookup;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -16,10 +19,7 @@ pub struct Project {
 
 impl Project {
     pub fn name(&self) -> &str {
-        self.root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("project")
+        self.root.file_name().and_then(|n| n.to_str()).unwrap_or("project")
     }
 
     pub fn root(&self) -> &Path {
@@ -121,6 +121,8 @@ pub const MAX_QUERY: usize = 256;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub id: u64,
+    #[serde(default)]
+    pub lesson: bool,
     pub project: Project,
     pub text: String,
     pub at: u64,
@@ -134,12 +136,26 @@ pub enum Origin {
     Ridge,
 }
 
+impl Origin {
+    pub fn from_session(session: &str) -> Self {
+        if session.starts_with("claude-") {
+            Self::Claude
+        } else if session.starts_with("codex-") {
+            Self::Codex
+        } else {
+            Self::Ridge
+        }
+    }
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     pub revision: u64,
     pub off: bool,
     pub disabled: Vec<Project>,
     pub kept: Vec<Kept>,
+    #[serde(default)]
+    pub connections: Connections,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,8 +163,11 @@ pub enum Edit {
     Global(bool),
     Project(Project, bool),
     Keep(u64, Project),
+    Lesson(u64, Project),
     Replace(u64, Project),
     Retire(u64, Project),
+    Link(Project, u64, u64, Option<Relation>),
+    Supersede(Project, u64, u64),
 }
 
 impl Memory {
@@ -159,15 +178,16 @@ impl Memory {
     pub fn valid(&self) -> bool {
         let mut seen = std::collections::HashSet::new();
         let mut counts = std::collections::HashMap::new();
-        self.kept.iter().all(|e| {
-            let n = counts.entry(&e.project).or_insert(0);
-            *n += 1;
-            e.id > 0
-                && e.id < i64::MAX as u64
-                && seen.insert(e.id)
-                && *n <= LIMIT
-                && valid_text(&e.text)
-        })
+        self.connections.valid(&self.kept)
+            && self.kept.iter().all(|e| {
+                let n = counts.entry(&e.project).or_insert(0);
+                *n += 1;
+                e.id > 0
+                    && e.id < i64::MAX as u64
+                    && seen.insert(e.id)
+                    && *n <= LIMIT
+                    && valid_text(&e.text)
+            })
     }
 
     pub fn apply(
@@ -190,48 +210,58 @@ impl Memory {
                     self.disabled.push(p.clone())
                 }
             }
-            Keep(id, p) | Replace(id, p) | Retire(id, p) => {
+            Link(p, a, b, kind) => self.connect(p, *a, *b, *kind, records)?,
+            Supersede(p, current, old) => self.supersede(p, *current, *old, records)?,
+            Keep(id, p) | Lesson(id, p) | Replace(id, p) | Retire(id, p) => {
                 if !matches!(edit, Retire(..)) && (!p.current() || !self.enabled(p)) {
                     return Err(CHANGED);
                 }
                 let text = draft.trim();
                 if !matches!(edit, Retire(..)) && !valid_text(text) {
-                    return Err("Use a short, single-line decision (up to 800 bytes).");
+                    return Err("Use a single line of up to 800 bytes.");
                 }
-                let via = if matches!(edit, Keep(..)) {
+                let mut lesson = matches!(edit, Lesson(..));
+                let via = if matches!(edit, Keep(..) | Lesson(..)) {
                     let record = records
                         .iter()
                         .find(|r| {
                             r.id == *id
                                 && r.project.as_ref() == Some(p)
-                                && r.kind == super::inbox::Kind::Decision
+                                && (r.kind == super::inbox::Kind::Incident) == lesson
                                 && r.outcome.is_some()
                         })
                         .ok_or(CHANGED)?;
-                    if self.kept.iter().any(|k| k.id == *id) {
+                    if self.kept.iter().any(|k| k.id == *id)
+                        || self.connections.successor(*id).is_some()
+                    {
                         return Err(CHANGED);
                     }
                     if self.kept.iter().filter(|k| k.project == *p).count() >= LIMIT {
-                        return Err("Project full. Retire a decision in Memory first.");
+                        return Err("Project full. Retire an item in Memory first.");
                     }
-                    if record.session.starts_with("claude-") {
-                        Origin::Claude
-                    } else if record.session.starts_with("codex-") {
-                        Origin::Codex
-                    } else {
-                        Origin::Ridge
-                    }
+                    Origin::from_session(&record.session)
                 } else {
                     let i = self
                         .kept
                         .iter()
                         .position(|k| k.id == *id && k.project == *p)
                         .ok_or(CHANGED)?;
-                    self.kept.remove(i).via
+                    if matches!(edit, Replace(..)) && self.kept[i].text == text {
+                        return Ok(());
+                    }
+                    let old = self.kept.remove(i);
+                    lesson = old.lesson;
+                    if matches!(edit, Retire(..)) {
+                        self.connections.remove(*id);
+                    } else if old.text != text {
+                        self.connections.archive(*id, &old);
+                    }
+                    old.via
                 };
                 if !matches!(edit, Retire(..)) {
                     self.kept.push(Kept {
                         id: *id,
+                        lesson,
                         project: p.clone(),
                         text: text.into(),
                         at: super::inbox::now(),
@@ -245,29 +275,43 @@ impl Memory {
     }
 
     pub fn query(&self, p: &Project, term: &str) -> String {
-        if term.len() > MAX_QUERY || !self.enabled(p) || !p.current() {
-            return "[]".into();
+        self.answer(p, Some(term)).map_or_else(|| "[]".into(), |a| a.json)
+    }
+
+    pub(super) fn answer(&self, p: &Project, term: Option<&str>) -> Option<Answer> {
+        if !self.enabled(p) || !p.current() {
+            return None;
         }
-        let term = term.trim().to_lowercase();
+        let revision = self.revision;
+        let Some(term) = term else {
+            return Some(Answer { json: "true".into(), count: 0, revision });
+        };
+        if term.len() > MAX_QUERY {
+            return Some(Answer { json: "[]".into(), count: 0, revision });
+        }
         let mut rows = Vec::new();
-        for k in self
-            .kept
-            .iter()
-            .rev()
-            .filter(|k| k.project == *p && k.text.to_lowercase().contains(&term))
-            .take(5)
-        {
-            rows.push(serde_json::json!({"decision":k.text,"via":k.via,"unix_time":k.at}));
+        for k in self.ranked(p, term) {
+            // Explicit wire format. Never serialize the storage object or private metadata.
+            let field = if k.lesson { "lesson" } else { "decision" };
+            rows.push(serde_json::json!({(field):k.text,"via":k.via,"unix_time":k.at}));
             if serde_json::to_string(&rows).unwrap().len() > 2048 {
                 rows.pop();
                 break;
             }
         }
-        serde_json::to_string(&rows).unwrap()
+        Some(Answer { json: serde_json::to_string(&rows).unwrap(), count: rows.len(), revision })
     }
 }
 
-fn valid_text(t: &str) -> bool {
+// The count and revision travel with the exact wire response, even if
+// another Ridge process has edited the plain profile since the last refresh.
+pub(crate) struct Answer {
+    pub json: String,
+    count: usize,
+    revision: u64,
+}
+
+pub(super) fn valid_text(t: &str) -> bool {
     !t.trim().is_empty()
         && t.len() <= MAX_TEXT
         && !t

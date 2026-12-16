@@ -8,8 +8,12 @@
 //! `working` as the last argument shows agents working in the strip alone.
 //! `RIDGE_SNAPSHOT_TIP=tab:N|count|cup` shows that thing's tooltip.
 //! `RIDGE_SNAPSHOT_BUDGET=1` adds a simulated Claude monthly budget to the agents view.
-//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents|suggestions` shows the agent inbox.
+//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents|suggestions|matches|related|connections` shows the agent inbox.
 //! `RIDGE_SNAPSHOT_WAITING=N` sets the badge count. `RIDGE_SNAPSHOT_PINNED=1` pins the cup.
+
+#[cfg(unix)]
+#[path = "fixtures/memory.rs"]
+mod memory;
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -43,8 +47,12 @@ fn main() {
     let working = args.last().is_some_and(|a| a == "working");
     let mixed = agents && std::env::var("RIDGE_SNAPSHOT_ASK").as_deref() == Ok("codex");
     let inbox_fixture = agents && std::env::var_os("RIDGE_SNAPSHOT_INBOX").is_some();
-    let suggestions = agents && std::env::var("RIDGE_SNAPSHOT_INBOX").as_deref() == Ok("suggestions");
-    let names: &[(&str, &str)] = if suggestions {
+    let fixture = std::env::var("RIDGE_SNAPSHOT_INBOX").unwrap_or_default();
+    let memory_fixture = agents && matches!(fixture.as_str(), "matches" | "related" | "connections");
+    let suggestions = memory_fixture || agents && fixture == "suggestions";
+    let names: &[(&str, &str)] = if memory_fixture {
+        &[("codex","release"), ("claude","payments")]
+    } else if suggestions {
         &[("codex", "release"), ("claude", "layout")]
     } else if inbox_fixture {
         &[("claude","auth"), ("codex","payments"), ("codex","api"), ("claude","ridge")]
@@ -334,6 +342,8 @@ fn main() {
             }
             let items = menu.filtered(items);
             menu.set_items(items);
+            #[cfg(unix)]
+            if memory_fixture { memory::populate(&mut menu, rows, &view); }
             if view == "editor" {
                 use ridge::chrome::{
                     inbox::{Action, Editor},
