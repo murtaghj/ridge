@@ -811,8 +811,21 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Resul
     ))?)
 }
 
+// A concurrently spawning child can still hold a duplicate of the file
+// description until exec. Release our lock at the end of the transaction
+// instead of waiting for the last descriptor to close.
 #[cfg(unix)]
-pub(super) fn lock(dir: &Path) -> io::Result<std::fs::File> {
+pub(super) struct InboxLock(std::fs::File);
+
+#[cfg(unix)]
+impl Drop for InboxLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn lock(dir: &Path) -> io::Result<InboxLock> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -824,5 +837,19 @@ pub(super) fn lock(dir: &Path) -> io::Result<std::fs::File> {
         return Err(io::Error::other("unsafe inbox lock"));
     }
     file.try_lock()?;
-    Ok(file)
+    Ok(InboxLock(file))
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn completed_inbox_transaction_releases_lock_even_with_a_duplicate_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = lock(dir.path()).unwrap();
+    let duplicate = guard.0.try_clone().unwrap();
+    assert!(lock(dir.path()).is_err());
+    drop(guard);
+    let next = lock(dir.path()).unwrap();
+    drop(duplicate);
+    assert!(lock(dir.path()).is_err());
+    drop(next);
 }
