@@ -16,12 +16,15 @@ pub struct ForegroundInfo {
 /// The foreground process of the terminal whose PTY master is `pty_fd`.
 #[cfg(unix)]
 pub fn foreground(pty_fd: std::os::fd::RawFd) -> Option<ForegroundInfo> {
+    let pid = foreground_pid(pty_fd)?;
+    Some(ForegroundInfo { pid, name: process_name(pid)?, args: process_args(pid).unwrap_or_default(), cwd: process_cwd(pid) })
+}
+
+#[cfg(unix)]
+pub(crate) fn foreground_pid(pty_fd: std::os::fd::RawFd) -> Option<i32> {
     // SAFETY: tcgetpgrp only reads the terminal's foreground group.
     let pid = unsafe { libc::tcgetpgrp(pty_fd) };
-    if pid <= 0 {
-        return None;
-    }
-    Some(ForegroundInfo { pid, name: process_name(pid)?, args: process_args(pid).unwrap_or_default(), cwd: process_cwd(pid) })
+    (pid > 1).then_some(pid)
 }
 
 #[cfg(target_os = "macos")]

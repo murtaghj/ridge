@@ -76,7 +76,7 @@ fn reports_bind_the_exact_thread_to_its_pane_and_clear_the_finished_turn() {
     };
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let (proxy, rx) = EventProxy::channel();
-    let server = HookServer::start(HookServer::path_in(dir.path()), proxy).unwrap();
+    let server = HookServer::start_headless(HookServer::path_in(dir.path()), proxy).unwrap();
     send(
         server.path(),
         "7",
@@ -146,7 +146,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (proxy, rx) = EventProxy::channel();
-    let server = HookServer::start(HookServer::path_in(&root), proxy).unwrap();
+    let server = HookServer::start_headless(HookServer::path_in(&root), proxy).unwrap();
     let mut grants = Grants::default();
     let mut status = PaneStatus::default();
     let mut seen = Vec::new();

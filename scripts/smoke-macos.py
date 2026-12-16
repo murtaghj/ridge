@@ -20,22 +20,39 @@ import tempfile
 import time
 
 
+# Commands must originate in the PTY, just like a real hook. Use argument
+# files in the disposable home so the stand-in never evaluates command text.
+REQUESTS = r"""
+serve_requests() {
+    emulate -L zsh
+    local file
+    local -a args
+    for file in "$HOME"/job-$RIDGE_PANE-*.ready(N); do
+        mv "$file" "$file.running" || continue
+        args=("${(@f)$(<"$file.running")}")
+        (
+            "$RIDGE_BIN" "${args[@]}" < "$file.input" > "$file.out" 2> "$file.err"
+            print $? > "$file.done"
+        ) &
+    done
+}
+"""
+
 STAND_IN = r"""#!/bin/zsh -f
 zmodload zsh/zselect || exit 1
+source "$HOME/requests"
 print -r -- "$RIDGE_SOCKET" > "$HOME/ready-$RIDGE_PANE"
-if [[ -f "$HOME/silent-$RIDGE_PANE" ]]; then
-    zselect -t 3000
-    exit
-fi
-print 'Ridge QA   |   isolated local pane'
+[[ -f "$HOME/silent-$RIDGE_PANE" ]] || print 'Ridge QA   |   isolated local pane'
 while true; do
     if [[ -f "$HOME/quiet" ]]; then
         exec -a claude /bin/zsh -fc '
             zmodload zsh/zselect || exit 1
+            source "$HOME/requests"
             : > "$HOME/quiet-ready"
-            zselect -t 3000
+            while true; do serve_requests; zselect -t 10; done
         ' stand-in --dangerously-skip-permissions --model=sonnet --effort high 'private prompt'
     fi
+    serve_requests
     if [[ -e "$HOME/stream" ]]; then
         for i in {1..5}; do print "Local test pane $RIDGE_PANE: running checks $i"; done
     fi
@@ -62,6 +79,7 @@ def scratch_socket(home, pid):
 @contextlib.contextmanager
 def instance(exe, home, *flags):
     home.mkdir(exist_ok=True)
+    (home / "requests").write_text(REQUESTS)
     shell = home / "stand-in"
     shell.write_text(STAND_IN)
     shell.chmod(0o700)
@@ -81,22 +99,29 @@ def instance(exe, home, *flags):
 
             wait_for(process, lambda: ready(1) and "first frame" in log.read_text())
 
-            def cli(pane, *args, wait=True):
+            def cli(pane, *args, wait=True, stdin=""):
                 if not ready(pane) or process.poll() is not None:
                     raise RuntimeError("Unverified scratch pane")
-                child = subprocess.Popen([exe, *args], cwd=home, stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         env=dict(env, RIDGE_SOCKET=str(socket), RIDGE_PANE=str(pane)))
+                prefix = str(home / f"job-{pane}-{time.monotonic_ns()}.ready")
+                Path(prefix + ".input").write_text(stdin)
+                temp = Path(prefix + ".tmp")
+                temp.write_text("\n".join(args))
+                temp.rename(prefix)
+
+                class Client:
+                    def poll(self):
+                        done = Path(prefix + ".done")
+                        return int(done.read_text()) if done.exists() and done.stat().st_size else None
+
+                    def wait(self, timeout):
+                        wait_for(process, lambda: self.poll() is not None, timeout)
+                        return self.poll()
+
+                child = Client()
                 if not wait:
                     return child
-                try:
-                    out, err = child.communicate(timeout=5)
-                except BaseException:
-                    child.kill()
-                    child.communicate()
-                    raise
-                if child.returncode:
-                    raise RuntimeError((args, out, err))
+                if child.wait(timeout=5):
+                    raise RuntimeError((args, Path(prefix + ".err").read_text()))
 
             yield process, log, ready, cli
         except BaseException:
@@ -213,43 +238,46 @@ def silent_named_tab(exe, home):
 
 def quiet_agent(exe, home):
     """An agent can send hooks without writing a single byte to the PTY."""
-    with instance(exe, home) as (p, log, ready, _):
+    with instance(exe, home) as (p, log, ready, cli):
         path = home / ".config/ridge/sessions.json"
         wait_for(p, path.is_file)
         time.sleep(0.8)  # Let the initial title poll see only the shell.
         (home / "quiet").touch()
         wait_for(p, (home / "quiet-ready").is_file)
         assert ready(1) and p.poll() is None
+        msg = dict(hook_event_name="PermissionRequest", session_id="quiet-session",
+                   tool_name="Bash", tool_input=dict(command="echo test"))
+        # The controller knows the socket and pane number but is not in
+        # the pane's process tree. The same report must work from the pane.
         with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(3)
             peer.connect(str(scratch_socket(home, p.pid)))
-            msg = dict(hook_event_name="PermissionRequest", session_id="quiet-session",
-                       tool_name="Bash", tool_input=dict(command="echo test"))
             peer.sendall(("1\n" + json.dumps(msg)).encode())
             peer.shutdown(socket.SHUT_WR)
-            wait_for(p, lambda: "questions 0 in_view" in log.read_text())
+            assert peer.recv(1) == b""
+        assert "questions 0 in_view" not in log.read_text()
+        cli(1, "hook", wait=False, stdin=json.dumps(msg))
+        wait_for(p, lambda: "questions 0 in_view" in log.read_text())
 
-            def detected():
-                tab = json.loads(path.read_bytes())["windows"][0]["tabs"][0]
-                return tab.get("agent") == "claude" and tab.get("session") == "quiet-session"
-
-            wait_for(p, detected, seconds=6)
+        def detected():
             tab = json.loads(path.read_bytes())["windows"][0]["tabs"][0]
-            assert tab["claude"]["skip_permissions"] and tab["claude"]["model"] == "sonnet"
-            assert tab["claude"]["effort"] == "high" and "private prompt" not in path.read_text()
+            return tab.get("agent") == "claude" and tab.get("session") == "quiet-session"
+
+        wait_for(p, detected, seconds=6)
+        tab = json.loads(path.read_bytes())["windows"][0]["tabs"][0]
+        assert tab["claude"]["skip_permissions"] and tab["claude"]["model"] == "sonnet"
+        assert tab["claude"]["effort"] == "high" and "private prompt" not in path.read_text()
 
         # Switching out of bypass must survive the next restore.
-        with socket.socket(socket.AF_UNIX) as peer:
-            peer.connect(str(scratch_socket(home, p.pid)))
-            msg = dict(hook_event_name="Stop", session_id="quiet-session", permission_mode="plan")
-            peer.sendall(("1\n" + json.dumps(msg)).encode())
-            peer.shutdown(socket.SHUT_WR)
+        msg = dict(hook_event_name="Stop", session_id="quiet-session", permission_mode="plan")
+        cli(1, "hook", stdin=json.dumps(msg))
 
         def switched():
             launch = json.loads(path.read_bytes())["windows"][0]["tabs"][0]["claude"]
-            return not launch["skip_permissions"] and launch["permission_mode"] == "plan"
+            return not launch["skip_permissions"] and launch["permission_mode"] == "plan" and launch["needs_review"]
 
         wait_for(p, switched, seconds=6)
-    print("PASS  Silent Claude tab keeps its session, launch settings and changed mode", flush=True)
+    print("PASS  Outside report rejected, silent Claude tab keeps its session and reviews changed mode", flush=True)
 
 
 def command_consent(exe, home):
@@ -328,9 +356,9 @@ def load(exe, home, seconds):
                 for client in clients:
                     assert client.wait(timeout=4) == 1
             finally:
-                for client in clients:
+                for pane, client in enumerate(clients, 1):
                     if client.poll() is None:
-                        client.terminate()
+                        cli(pane, "status", "clear")
                         client.wait(timeout=5)
         wait_for(p, lambda: len(json.loads((home / ".config/ridge/sessions.json").read_bytes())["windows"][0]["tabs"]) == 50)
     print("PASS  50 tabs saved, all pending scripts released", flush=True)

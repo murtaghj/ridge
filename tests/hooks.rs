@@ -13,7 +13,7 @@ use ridge::pane::PaneId;
 
 fn listen(proxy: EventProxy) -> (tempfile::TempDir, HookServer) {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
-    let server = HookServer::start(HookServer::path_in(dir.path()), proxy).unwrap();
+    let server = HookServer::start_headless(HookServer::path_in(dir.path()), proxy).unwrap();
     (dir, server)
 }
 
@@ -440,4 +440,36 @@ fn ridge_tab_name_names_the_tab_it_ran_in() {
         }
     }
     assert_eq!(names, [(PaneId(6), Some("API agent".to_string())), (PaneId(6), None)]);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn the_live_server_authenticates_the_requested_pty_before_dispatch() {
+    use ridge::pane::{GridSize, Pane};
+    let (proxy, rx) = EventProxy::channel();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let server = HookServer::start(HookServer::path_in(dir.path()), proxy.clone()).unwrap();
+    let make = || {
+        let grid = GridSize {
+            cols: 80,
+            rows: 24,
+            cell_w: 8,
+            cell_h: 16,
+        };
+        Pane::spawn(grid, proxy.clone(), Some(("/bin/sh".into(),vec!["-c".into(),
+            r#"read target; RIDGE_SOCKET="$1" RIDGE_PANE="$target" "$2" status failed "from other pane"; read target; RIDGE_SOCKET="$1" RIDGE_PANE="$target" "$2" status failed "from this pane"; read finished"#.into(),
+            "qa".into(),server.path().to_string_lossy().into_owned(),env!("CARGO_BIN_EXE_ridge").into()
+        ])),Some(dir.path())).unwrap()
+    };
+    let a = make();
+    let b = make();
+    // Even the parent process, which knows the socket path, cannot report.
+    send(server.path(), &a.id().0.to_string(), STOP).unwrap();
+    a.write(format!("{}\n{}\n", b.id().0, a.id().0).into_bytes());
+    let (pane, signal) = next_hook(&rx).expect("foreground report");
+    assert_eq!(pane, a.id());
+    assert!(
+        matches!(signal,HookSignal::Failed(ref text) if text.contains("from this pane")),
+        "{signal:?}"
+    );
 }

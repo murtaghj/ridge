@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::agent::hooks;
+use crate::agent::memory_peer::Peer;
 use crate::events::{EventProxy, PaneEvent};
 use crate::pane::PaneId;
 
@@ -22,6 +23,28 @@ pub const TOO_LONG: &str = "the answer was too long to deliver";
 
 /// How long either end waits on the other.
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
+
+// A weak reference cannot keep a terminal alive or turn into an unrelated
+// descriptor when a pane closes. Look up the live foreground for each report.
+type Terminals = std::collections::HashMap<PaneId, std::sync::Weak<std::fs::File>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct PaneSources(std::sync::Arc<std::sync::Mutex<Terminals>>);
+
+impl PaneSources {
+    pub(crate) fn register(&self, pane: PaneId, pty: &std::sync::Arc<std::fs::File>) {
+        if let Ok(mut panes) = self.0.lock() {
+            panes.retain(|_, source| source.strong_count() != 0);
+            panes.insert(pane, std::sync::Arc::downgrade(pty));
+        }
+    }
+
+    fn foreground(&self, pane: PaneId) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        let terminal = self.0.lock().ok()?.get(&pane)?.upgrade()?;
+        crate::procinfo::foreground_pid(terminal.as_raw_fd())
+    }
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,32 +77,48 @@ impl HookServer {
 
     /// Listen on an unused path and hand each report to its pane.
     pub fn start(path: PathBuf, proxy: EventProxy) -> io::Result<HookServer> {
+        let sources = proxy.sources.clone();
+        Self::listen(path, proxy, move |pane| sources.foreground(pane))
+    }
+
+    /// Headless integration harnesses have no PTYs. Only their own process
+    /// and its children may submit reports to their temporary listener.
+    #[doc(hidden)]
+    pub fn start_headless(path: PathBuf, proxy: EventProxy) -> io::Result<HookServer> {
+        Self::listen(path, proxy, |_| Some(std::process::id() as i32))
+    }
+
+    fn listen(path: PathBuf, proxy: EventProxy, foreground: impl Fn(PaneId) -> Option<i32> + Send + 'static) -> io::Result<HookServer> {
         let listener = UnixListener::bind(&path)?;
         // Only this user's programs may report.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         std::thread::Builder::new().name("hook server".into()).spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
+                let Some(peer) = Peer::from_stream(&stream) else { continue };
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let mut message = String::new();
                 if (&stream).take(MAX_MESSAGE).read_to_string(&mut message).is_err() {
                     continue;
                 }
-                if let Some((pane, body)) = message.split_once('\n')
-                    && let Some(body) = body.strip_prefix("memory-v1 ")
-                {
-                    if let Ok(id) = pane.parse()
-                        && let Ok(query) = serde_json::from_str::<DecisionQuery>(body)
+                let Some((pane, body)) = message.split_once('\n') else { continue };
+                let Ok(id) = pane.trim().parse() else { continue };
+                let pane = PaneId(id);
+                let Some(leader) = foreground(pane) else { continue };
+                if !peer.belongs_to(leader) || foreground(pane) != Some(leader) {
+                    log::debug!("discarded report from outside the foreground pane");
+                    continue;
+                }
+                if let Some(body) = body.strip_prefix("memory-v1 ") {
+                    if let Ok(query) = serde_json::from_str::<DecisionQuery>(body)
                         && query.ridge_decisions.as_ref().is_none_or(|q| q.len() <= crate::agent::memory::MAX_QUERY)
-                        && let Some(peer) = crate::agent::memory_peer::Peer::from_stream(&stream)
                     {
-                        proxy.send_to(PaneId(id), PaneEvent::Decisions(peer, query.ridge_decisions, crate::events::Reply::new(stream)));
+                        proxy.send_to(pane, PaneEvent::Decisions(peer, query.ridge_decisions, crate::events::Reply::new(stream)));
                     }
                     continue;
                 }
                 if let Some((pane, report)) = crate::agent::codex::Report::decode(&message) {
-                    use crate::agent::codex::Event;
-                    let reply = matches!(report.event, Event::Permission { .. } | Event::Patch(_) | Event::Questions(_) | Event::Summary { direct: true, .. })
+                    let reply = report.event.expects_reply()
                         .then(|| crate::events::Reply::new(stream));
                     proxy.send_to(pane, PaneEvent::Codex(Box::new(report), reply));
                     continue;
@@ -182,26 +221,11 @@ pub fn another_ridge_is_running() -> bool {
 /// All production endpoints carry the Ridge PID in the path inherited
 /// from the pane. Verify the connected peer before sending any data.
 pub(crate) fn connect(socket: &Path) -> io::Result<UnixStream> {
-    #[cfg(target_os = "macos")]
     let expected = socket_pid(socket)
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "missing Ridge process ID"))?;
     let stream = UnixStream::connect(socket)?;
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        let mut pid: libc::pid_t = 0;
-        let mut len = size_of::<libc::pid_t>() as libc::socklen_t;
-        // SAFETY: the stream stays open, and pid and len are writable for
-        // the sizes supplied to getsockopt. A failed query denies the request.
-        let result = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID,
-                (&raw mut pid).cast(), &mut len,
-            )
-        };
-        if result != 0 || len as usize != size_of::<libc::pid_t>() || pid <= 0 || pid as u32 != expected {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "could not verify the Ridge process"));
-        }
+    if crate::agent::memory_peer::pid(&stream).map(|p| p as u32) != Some(expected) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "could not verify the Ridge process"));
     }
     Ok(stream)
 }
@@ -221,7 +245,11 @@ pub(crate) fn memory_request(socket: &Path, pane: &str, term: Option<&str>) -> O
 pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
     let mut stream = connect(socket)?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    stream.write_all(hooks::encode(pane, json).as_bytes())
+    stream.write_all(hooks::encode(pane, json).as_bytes())?;
+    // A one-shot client must remain alive until the server has verified it.
+    stream.shutdown(std::net::Shutdown::Write)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.read(&mut [0]).map(|_| ())
 }
 
 /// Send a permission request and wait up to `wait` for Ridge's answer
@@ -291,7 +319,7 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), b"keep");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_socket_without_an_expected_process_cannot_receive_requests() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -300,7 +328,7 @@ mod tests {
         assert_eq!(send(&path, "1", "{}").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn requests_only_go_to_the_expected_ridge_process() {
         let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -318,7 +346,7 @@ mod tests {
 
         let path = HookServer::path_in(home.path());
         let (proxy, rx) = EventProxy::channel();
-        let server = HookServer::start(path, proxy).unwrap();
+        let server = HookServer::start_headless(path, proxy).unwrap();
         send(server.path(), "1", r#"{"hook_event_name":"Stop"}"#).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
     }

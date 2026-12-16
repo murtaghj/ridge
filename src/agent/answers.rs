@@ -46,11 +46,9 @@ impl Submission {
                         return;
                     };
                     let mut grant_for_tab = lasting.clone();
-                    // Codex saves a prefix for Always, but a temporary
-                    // grant applies only to the exact command and cwd.
-                    if status.codex_connected()
-                        && let Some(detail) = status.asking_for()
-                    {
+                    // Always may cover a prefix. Show the exact request
+                    // covered by the temporary grant for either provider.
+                    if let Some(detail) = status.asking_for() {
                         grant_for_tab.label = detail.to_owned();
                     }
                     grant = Some(grant_for_tab);

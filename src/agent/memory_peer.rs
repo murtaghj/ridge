@@ -48,7 +48,7 @@ fn identity(_: i32) -> Option<(i32, (u64, u64))> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn pid(stream: &UnixStream) -> Option<i32> {
+pub(crate) fn pid(stream: &UnixStream) -> Option<i32> {
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "macos")]
     let (level, option, mut cred) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0i32);
@@ -83,7 +83,7 @@ fn pid(stream: &UnixStream) -> Option<i32> {
     (cred > 1).then_some(cred)
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn pid(_: &UnixStream) -> Option<i32> {
+pub(crate) fn pid(_: &UnixStream) -> Option<i32> {
     None
 }
 
@@ -99,26 +99,32 @@ impl Peer {
 
     // Agents often launch the command through a shell or worker. Walk up
     // to the PTY's foreground leader, never just to its login shell.
-    pub(crate) fn project(&self, foreground: i32) -> Option<Project> {
-        if foreground <= 1
-            || identity(self.pid)?.1 != self.start
-            || crate::procinfo::process_cwd(self.pid)? != self.cwd
-        {
-            return None;
+    pub(crate) fn belongs_to(&self, foreground: i32) -> bool {
+        if foreground <= 1 || identity(self.pid).map(|i| i.1) != Some(self.start) {
+            return false;
         }
         let mut p = self.pid;
         for _ in 0..48 {
             if p == foreground {
-                let project = Project::at(&self.cwd)?;
-                return (Project::at(&crate::procinfo::process_cwd(p)?)? == project)
-                    .then_some(project);
+                return true;
             }
-            p = identity(p)?.0;
+            let Some((parent, _)) = identity(p) else {
+                return false;
+            };
+            p = parent;
             if p <= 1 {
                 break;
             }
         }
-        None
+        false
+    }
+
+    pub(crate) fn project(&self, foreground: i32) -> Option<Project> {
+        if !self.belongs_to(foreground) || crate::procinfo::process_cwd(self.pid)? != self.cwd {
+            return None;
+        }
+        let project = Project::at(&self.cwd)?;
+        (Project::at(&crate::procinfo::process_cwd(foreground)?)? == project).then_some(project)
     }
 }
 

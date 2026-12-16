@@ -58,10 +58,24 @@ impl ClaudeLaunch {
                 "--allow-dangerously-skip-permissions" if inline.is_none() => {
                     launch.allow_skip_permissions = true
                 }
-                "--permission-mode" => launch.permission_mode = value().map(str::to_owned),
-                "--model" => launch.model = value().map(str::to_owned),
-                "--effort" => launch.effort = value().map(str::to_owned),
-                "--agent" => launch.agent = value().map(str::to_owned),
+                "--permission-mode" | "--model" | "--effort" | "--agent" => {
+                    let Some(arg) = inline.or_else(|| args.next()) else {
+                        launch.needs_review = true;
+                        break;
+                    };
+                    if arg.is_empty() || arg.starts_with('-') {
+                        // A missing value makes subsequent switches ambiguous.
+                        launch.needs_review = true;
+                        break;
+                    }
+                    let field = match key {
+                        "--permission-mode" => &mut launch.permission_mode,
+                        "--model" => &mut launch.model,
+                        "--effort" => &mut launch.effort,
+                        _ => &mut launch.agent,
+                    };
+                    *field = Some(arg.to_owned());
+                }
                 "--tools" | "--disallowedTools" | "--disallowed-tools" | "--allowedTools"
                 | "--allowed-tools" => {
                     let rules = match key {
@@ -158,6 +172,9 @@ impl ClaudeLaunch {
         if mode == "bypassPermissions" {
             return self;
         }
+        if self.bypasses_permissions() || self.permission_mode.as_deref().unwrap_or("default") != mode {
+            self.needs_review = true;
+        }
         if self.bypasses_permissions() {
             self.skip_permissions = false;
             self.allow_skip_permissions = true;
@@ -170,6 +187,10 @@ impl ClaudeLaunch {
 
     pub(super) fn needs_review(&self) -> bool {
         self.needs_review
+    }
+
+    pub(super) fn mode(&self) -> Option<&str> {
+        self.permission_mode.as_deref()
     }
 
     pub(super) fn needs_exact_target(&self) -> bool {
@@ -343,6 +364,15 @@ mod tests {
             flags(&settings).as_deref(),
             Some("--allow-dangerously-skip-permissions --permission-mode plan")
         );
+    }
+
+    #[test]
+    fn a_missing_setting_cannot_turn_its_value_into_a_bypass_switch() {
+        for key in ["--permission-mode", "--agent", "--effort", "--model"] {
+            let (launch, _) = parse(&["claude", key, "--dangerously-skip-permissions"]);
+            assert!(!launch.bypasses_permissions());
+            assert!(launch.needs_review());
+        }
     }
 
     #[test]

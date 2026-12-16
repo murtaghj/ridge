@@ -31,7 +31,7 @@ impl SavedSession {
         Some(if input.is_none() {
             "Ridge couldn’t safely resume Claude.\nCheck the original folder and session."
         } else if self.claude.needs_review() {
-            "Ridge skipped custom settings or tool rules.\nCheck permissions before pressing Enter."
+            "Claude’s settings changed or couldn’t be restored in full.\nCheck permissions before pressing Enter."
         } else {
             "No session ID. Claude will open this folder’s latest chat.\nCheck permissions before pressing Enter."
         })
@@ -138,7 +138,8 @@ pub fn restore_input(tab: &TabSnap) -> Option<RestoreInput> {
             // A missing folder falls back to HOME. And --continue can pick
             // another tab's conversation. Never auto-bypass in either case.
             let exact = agent.agent == "claude" && agent.claude.needs_exact_target();
-            if exact && !tab.cwd.as_deref().is_some_and(|cwd| cwd.is_absolute() && cwd.is_dir()) {
+            if (exact || (agent.agent == "claude" && agent.session.is_none()))
+                && !tab.cwd.as_deref().is_some_and(|cwd| cwd.is_absolute() && cwd.is_dir()) {
                 return None;
             }
             let review = agent.agent == "claude" && agent.claude.needs_review();
@@ -279,7 +280,10 @@ pub fn tab_label(tab: &TabSnap) -> (String, Option<String>) {
     let name = match tab.agent.as_ref() {
         Some(a) if a.bypasses_permissions() && a.claude.needs_review() => format!("Bypass · Review settings · {name}"),
         Some(a) if a.bypasses_permissions() => format!("Bypass · {name}"),
-        Some(a) if a.claude.needs_review() => format!("Review settings · {name}"),
+        Some(a) if a.claude.needs_review() => match a.claude.mode() {
+            Some(mode) => format!("Review settings · {mode} · {name}"),
+            None => format!("Review settings · {name}"),
+        },
         _ => name,
     };
     (name, tab.title.clone().filter(|t| !t.trim().is_empty()))
@@ -442,10 +446,22 @@ pub fn offer_text(snapshot: &Snapshot) -> (String, String) {
             body = format!("{body}, in {}", folder.to_string_lossy());
         }
     }
-    let bypass = snapshot.windows.iter().flat_map(|w| &w.tabs).filter_map(|t| t.agent.as_ref())
-        .filter(|a| a.bypasses_permissions()).count();
-    if bypass > 0 {
-        body = format!("{} with permission bypass\n{body}", count(bypass, "Claude tab"));
+    let claude = snapshot.windows.iter().flat_map(|w| &w.tabs)
+        .filter_map(|t| t.agent.as_ref()).filter(|a| a.agent == "claude");
+    let bypass = claude.clone().filter(|a| a.bypasses_permissions()).count();
+    let review: Vec<_> = claude.filter(|a| a.claude.needs_review()).collect();
+    let warning = match (bypass, review.as_slice()) {
+        (0, []) => None,
+        (0, [one]) => Some(match one.claude.mode() {
+            Some(mode) => format!("Review Claude permissions · {mode}"),
+            None => "Review Claude settings before running".to_string(),
+        }),
+        (0, many) => Some(format!("Review settings in {} Claude tabs", many.len())),
+        (n, []) => Some(format!("{} with permission bypass", count(n, "Claude tab"))),
+        (n, tabs) => Some(format!("Claude · {n} with bypass · {} for review", tabs.len())),
+    };
+    if let Some(warning) = warning {
+        body = format!("{warning}\n{body}");
     }
     ("Reopen where you left off?".to_string(), body)
 }
@@ -519,7 +535,13 @@ pub fn ago(now: u64, then: u64) -> String {
 /// (heading, body) offering entry `index` (0 is the newest) of `total`.
 pub fn history_offer_text(entry: &HistoryEntry, now: u64, index: usize, total: usize) -> (String, String) {
     let (_, what) = offer_text(&entry.snapshot);
-    (format!("Reopen from {}?", ago(now, entry.saved_at)), format!("{what}\n{} of {total}", index + 1))
+    // A permission warning already takes one of the two body lines.
+    let page = format!("{} of {total}", index + 1);
+    let body = match what.split_once('\n') {
+        Some((warning, summary)) => format!("{warning}\n{page} · {summary}"),
+        None => format!("{what}\n{page}"),
+    };
+    (format!("Reopen from {}?", ago(now, entry.saved_at)), body)
 }
 
 /// Decides when the sessions file is rewritten, so that what was open
@@ -784,6 +806,34 @@ mod tests {
         let (heading, body) = history_offer_text(&entry(0, "/a/ridge"), 3 * 3600, 1, 4);
         assert_eq!(heading, "Reopen from 3 hours ago?");
         assert_eq!(body, "2 tabs, 1 Claude session\n2 of 4");
+    }
+
+    #[test]
+    fn a_missing_folder_never_continues_the_home_folders_latest_chat() {
+        let mut tab = agent_tab(None, "/tmp");
+        tab.cwd = None;
+        assert_eq!(restore_input(&tab), None);
+        tab.cwd = Some("/ridge-missing-test/nowhere".into());
+        assert_eq!(restore_input(&tab), None);
+    }
+
+    #[test]
+    fn a_reported_mode_change_requires_review_even_for_an_exact_session() {
+        for mode in ["auto", "acceptEdits", "plan"] {
+            let mut tab = agent_tab(Some("abc-123"), "/tmp");
+            tab.agent.as_mut().unwrap().claude = ClaudeLaunch::default().with_reported_mode(Some(mode));
+            let input = restore_input(&tab).unwrap();
+            assert!(!input.run);
+            assert!(input.text.ends_with(mode));
+            assert!(tab_label(&tab).0.contains("Review settings"));
+            assert!(tab_label(&tab).0.contains(mode));
+            let snapshot = Snapshot { windows: vec![WindowSnap { tabs: vec![tab], ..Default::default() }] };
+            assert!(offer_text(&snapshot).1.contains(mode));
+            let entry = HistoryEntry { saved_at: 0, snapshot };
+            let (_, body) = history_offer_text(&entry, 60, 0, 3);
+            assert!(body.contains(mode) && body.contains("1 of 3"));
+            assert_eq!(body.lines().count(), 2);
+        }
     }
 
     #[test]

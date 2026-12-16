@@ -242,6 +242,27 @@ pub struct Lasting {
     pub rule: Option<String>,
 }
 
+impl Lasting {
+    /// A temporary grant only covers the session, request and rule the
+    /// person actually reviewed. Never match a client-supplied rule alone.
+    pub(crate) fn for_claude(
+        mut self,
+        session: Option<&str>,
+        message: &str,
+        detail: Option<&str>,
+    ) -> Self {
+        self.rule = self.rule.take().filter(|r| !r.is_empty()).and_then(|rule| {
+            let session = session.filter(|s| !s.is_empty())?;
+            let detail = detail.filter(|d| !d.is_empty())?;
+            Some(
+                serde_json::json!(["claude", session, message, detail, self.label, rule])
+                    .to_string(),
+            )
+        });
+        self
+    }
+}
+
 /// What "always allow" would cover for this permission request. `None`
 /// when the request suggests nothing lasting (or only a change of mode).
 pub fn lasting(json: &str) -> Option<Lasting> {
@@ -664,6 +685,28 @@ mod tests {
     }
 
     const ASK_RULE: &str = r#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test -- auth"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"},{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test *"}],"behavior":"allow","destination":"localSettings"}]}"#;
+
+    #[test]
+    fn temporary_claude_permission_matches_the_entire_reviewed_request() {
+        use crate::agent::grants::Grants;
+        let now = std::time::Instant::now();
+        let rule = |session, label: &str, detail| Lasting {
+            label: label.into(), rule: Some("same".into())
+        }.for_claude(Some(session), "Run tests?", detail);
+        let mut grants = Grants::default();
+        let original = rule("one", "Tests", Some("test a"));
+        assert!(grants.grant(PaneId(1), &original, now));
+        assert!(grants.allows(PaneId(1), &original, now));
+        assert!(rule("", "Tests", Some("test a")).rule.is_none());
+        for other in [
+            rule("two", "Tests", Some("test a")),
+            rule("one", "Different", Some("test a")),
+            rule("one", "Tests", Some("test b")),
+            rule("one", "Tests", None),
+        ] {
+            assert!(!grants.allows(PaneId(1), &other, now));
+        }
+    }
     const ASK_DIR: &str = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"touch /tmp/x/a"},"permission_suggestions":[{"type":"addDirectories","directories":["/tmp/x"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]}"#;
     const ASK_BARE: &str = r#"{"hook_event_name":"PermissionRequest","tool_name":"WebFetch","tool_input":{"url":"https://example.com"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]}"#;
 

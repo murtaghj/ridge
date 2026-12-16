@@ -298,7 +298,7 @@ fn a_disconnected_script_shows_the_undelivered_choice_or_text() {
 fn answering_other_returns_only_the_typed_text_to_the_waiting_script() {
     let (proxy, rx) = EventProxy::channel();
     let home = tempfile::tempdir_in("/tmp").unwrap();
-    let server = HookServer::start(HookServer::path_in(home.path()), proxy).unwrap();
+    let server = HookServer::start_headless(HookServer::path_in(home.path()), proxy).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_ridge"))
         .args(["ask", "Where?", "Local", "Staging"])
         .envs(pane_env(server.path(), PANE))

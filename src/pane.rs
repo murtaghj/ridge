@@ -80,7 +80,7 @@ pub struct Pane {
     /// A duplicate of the PTY master, for asking which process is in the
     /// foreground. Kept open for the pane's lifetime.
     #[cfg(unix)]
-    pty: std::fs::File,
+    pty: Arc<std::fs::File>,
     /// The title the program last set (OSC 0/2), kept for agent detection.
     osc_title: Option<String>,
     /// Bytes read from the PTY so far (counted by the I/O thread).
@@ -155,7 +155,9 @@ impl Pane {
         };
         let pty = tty::new(&options, size.window_size(), 0)?;
         #[cfg(unix)]
-        let (shell_pid, pty_file) = (pty.child().id(), pty.file().try_clone()?);
+        let (shell_pid, pty_file) = (pty.child().id(), Arc::new(pty.file().try_clone()?));
+        #[cfg(unix)]
+        proxy.sources.register(id, &pty_file);
         // Windows (stage 6) has no child handle here; 0 means "unknown".
         #[cfg(not(unix))]
         let shell_pid = 0;

@@ -114,6 +114,8 @@ enum Sink {
 #[derive(Clone)]
 pub struct EventProxy {
     sink: Sink,
+    #[cfg(unix)]
+    pub(crate) sources: crate::hook_server::PaneSources,
     /// Set by [`EventProxy::for_pane`]; events from a proxy without a pane
     /// are dropped.
     pane: Option<PaneId>,
@@ -121,17 +123,17 @@ pub struct EventProxy {
 
 impl EventProxy {
     pub fn new(proxy: winit::event_loop::EventLoopProxy<UserEvent>) -> EventProxy {
-        EventProxy { sink: Sink::Winit(proxy), pane: None }
+        EventProxy { sink: Sink::Winit(proxy), pane: None, #[cfg(unix)] sources: Default::default() }
     }
 
     pub fn channel() -> (EventProxy, std::sync::mpsc::Receiver<UserEvent>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (EventProxy { sink: Sink::Channel(tx), pane: None }, rx)
+        (EventProxy { sink: Sink::Channel(tx), pane: None, #[cfg(unix)] sources: Default::default() }, rx)
     }
 
     /// A proxy whose events are tagged with `id`.
     pub fn for_pane(&self, id: PaneId) -> EventProxy {
-        EventProxy { sink: self.sink.clone(), pane: Some(id) }
+        EventProxy { pane: Some(id), ..self.clone() }
     }
 
     /// Send `event` for pane `id`, whatever pane this proxy is for.

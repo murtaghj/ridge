@@ -76,6 +76,18 @@ pub enum Event {
     Ended,
 }
 
+impl Event {
+    pub(crate) fn expects_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::Permission { .. }
+                | Self::Patch(_)
+                | Self::Questions(_)
+                | Self::Summary { direct: true, .. }
+        )
+    }
+}
+
 impl Report {
     pub fn decode(message: &str) -> Option<(crate::pane::PaneId, Self)> {
         let (id, data) = message.split_once("\ncodex-v1 ")?;

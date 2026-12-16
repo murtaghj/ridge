@@ -97,6 +97,11 @@ impl<'a> Router<'a> {
         c.set_read_timeout(time).ok()?;
         c.write_all(msg.as_bytes()).ok()?;
         c.shutdown(Shutdown::Write).ok()?;
+        if !report.event.expects_reply() {
+            // macOS loses LOCAL_PEERPID as soon as the sending socket
+            // closes. Keep it open until Ridge has checked this report.
+            let _ = c.read(&mut [0]);
+        }
         Some(c)
     }
     fn tell(&self, event: Event) {

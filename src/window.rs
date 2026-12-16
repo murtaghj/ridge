@@ -2291,6 +2291,7 @@ impl TermWindow {
                 }
                 // Allowed for now, in this tab: answered without asking.
                 let id = pane.id();
+                let always = always.map(|rule| rule.for_claude(session.as_deref(), &message, detail.as_deref()));
                 if choices.is_empty() && detail.is_some() && always.as_ref().is_some_and(|l| self.grants.allows(id, l, now)) {
                     log::info!("ask: pane {i} allowed by a grant");
                     let _ = reply.send("allow");

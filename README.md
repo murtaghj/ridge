@@ -487,11 +487,10 @@ commands and single-file reads in Needs You. The row shows the full
 command or path (`Bash: npm test -- auth`) and has buttons:
 
 - **Allow** (`a`): yes, this once.
-- **For 1 hour** (`h`): yes, and yes to the same again in this tab for
-  the next hour, without asking. It covers exactly what **Always allow**
-  would, ends when the hour is up or the tab closes, and writes nothing
-  to Claude's settings. The tab's row says what it is allowed and for
-  how much longer.
+- **For 1 hour** (`h`) requires a session ID. It allows the same request
+  in the same tab and session. Ridge checks the full command or path,
+  the message and the suggested rule and label. Closing the tab ends
+  the grant. Ridge leaves Claude's settings unchanged.
 - **Always allow** (`s`): yes, and stop asking for what Claude itself
   suggested, shown on the row (`Always: Bash(npm test *)`). Offered only
   when the request suggests a rule or a folder; never a change of mode.
@@ -676,7 +675,10 @@ From a shell:
 
 On macOS, Ridge keeps the hook socket in a private folder under
 `~/Library/Application Support/Ridge` (or `~/.ridge-run` for long home paths).
-The hook checks that it reached the Ridge process that opened the tab.
+On macOS and Linux the hook checks that it reached the Ridge process
+that opened the tab. Ridge checks that the sender belongs to that
+tab's foreground process tree. This includes children run by the agent,
+so review the command and scope on every permission card.
 If the check fails, you can still answer in Claude.
 
 Installing adds one hook per event (`UserPromptSubmit`, `PreToolUse`,
@@ -717,14 +719,15 @@ Ridge saves Claude launch settings separately for each tab, including
 `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`,
 `--permission-mode`, model, effort, named agent and supported tool rules.
 The history list marks bypass tabs. If Claude reports that you switched
-out of bypass, Ridge uses that mode on restore. A hook alone cannot turn
-bypass on. Older snapshots have no saved flags.
+out of bypass, Ridge prepares the changed mode for review. A hook alone
+cannot turn bypass on. Older snapshots have no saved flags.
 
 Ridge leaves the command for you to review if permissions could carry
-over to another conversation without a known ID, or if custom settings
-or tool rules couldn't be restored. It skips elevated restores when the
-original folder is missing. Ridge never replays the original prompt,
-inline agent definitions or settings files.
+over to another conversation without a known ID, if the reported mode
+differs from the launch settings, or if custom settings or tool rules
+couldn't be restored. It skips elevated restores and Claude's
+`--continue` when the original folder is missing. Ridge never replays the
+original prompt, inline agent definitions or settings files.
 
 Windows go back where they were, unless that display is gone. Only the
 card's buttons answer it. "Not now" loses nothing: the last five runs are
