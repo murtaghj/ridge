@@ -281,6 +281,7 @@ impl Card {
             .into();
         };
         match e.kind {
+            Kind::Decision if e.dismissed() => "Dismissed".into(),
             Kind::Decision if e.outcome.is_some() => "Decision recorded".into(),
             Kind::Decision => "Decision".into(),
             Kind::Incident => {
@@ -348,7 +349,7 @@ impl Card {
         } else if self.resume.is_some() {
             buttons.push(Resume);
         }
-        if self.suggested {
+        if self.suggested || self.record.as_ref().is_some_and(|r| r.kind == Kind::Decision && r.outcome.is_none()) {
             buttons.push(Dismiss);
         }
         buttons
@@ -486,6 +487,7 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
         let mut card = from_row(linked);
         card.record = Some(record.clone());
         if record.outcome.is_some()
+            && !record.dismissed()
             && let (Some(project), Some(memory)) = (&record.project, inbox.memory())
             && memory.enabled(project)
         {
@@ -505,7 +507,9 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
         card.title = row.map_or_else(|| record.title.clone(), |r| r.title.clone());
         card.at = record.at;
         card.message = record.text.clone();
-        if let Some(note) = &record.outcome {
+        if record.dismissed() {
+            card.context.clear();
+        } else if let Some(note) = &record.outcome {
             card.context = format!("→  {note}");
         } else if linked.and_then(|r| r.source.update.as_ref()).and_then(|u| u.summary.suggestion.as_ref()) == Some(&record.text) {
             card.show_question(&record.text);
@@ -524,7 +528,7 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
     }
     for row in rows {
         if let Some(update) = &row.source.update {
-            if row.mark == Mark::Failed && update.failure {
+            if inbox.incident_saved(row) {
                 continue;
             }
             if row.mark == Mark::Done || row.status == Status::Idle {

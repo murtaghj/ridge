@@ -48,10 +48,13 @@ impl Summary {
     pub fn capture(message: &str) -> Self {
         let mut decisions = Vec::new();
         let mut list = false;
+        let mut list_indent = None;
+        let mut labelled = false;
         let mut fence = false;
         // Require a deliberate label. Ordinary question marks (and examples
         // in code blocks) must never populate the decision log.
         for line in message.lines() {
+            let indent = line.len() - line.trim_start().len();
             let line = line.trim();
             if line.starts_with("```") || line.starts_with("~~~") {
                 fence = !fence;
@@ -74,12 +77,21 @@ impl Summary {
                 .eq_ignore_ascii_case("open decisions")
             {
                 list = true;
+                list_indent = None;
                 continue;
+            }
+            if list && bullet.is_some() {
+                let base = list_indent.get_or_insert(indent);
+                if indent > *base {
+                    continue;
+                }
+                *base = indent;
             }
             let question = if let Some((key, text)) = label.split_once(':')
                 && (key.eq_ignore_ascii_case("decision")
                     || key.eq_ignore_ascii_case("open decision"))
             {
+                labelled = true;
                 text.trim_start_matches(['*', ' '])
             } else if list && bullet.is_some() {
                 label
@@ -87,6 +99,18 @@ impl Summary {
                 list = false;
                 continue;
             };
+            // A decision already taken, a "None" placeholder and a list
+            // of possible answers are not outstanding questions.
+            let question = question.trim_end_matches(['*', ' ', '_']);
+            let Some(subject) = question.strip_suffix(['?', '？']) else {
+                continue;
+            };
+            if matches!(
+                subject.trim().to_ascii_lowercase().as_str(),
+                "" | "none" | "n/a" | "na"
+            ) {
+                continue;
+            }
             let question = plain(question, 400);
             if !question.is_empty() && !decisions.contains(&question) {
                 decisions.push(question);
@@ -97,13 +121,17 @@ impl Summary {
         }
         // Capture the request before compaction. Keep the complete question
         // within the same preview budget even after a very long explanation.
-        let (text, suggestion) = if decisions.is_empty() && !fence
+        let (text, suggestion) = if decisions.is_empty()
+            && !fence
+            && !labelled
             && let Some((before, request, followup)) = super::suggestions::closing_request(message)
         {
             let question = plain(request, 400);
             let followup = plain(followup, 480);
-            let remaining = 1199 - question.chars().count()
-                - followup.chars().count() - usize::from(!followup.is_empty());
+            let remaining = 1199
+                - question.chars().count()
+                - followup.chars().count()
+                - usize::from(!followup.is_empty());
             let mut text = plain(before, remaining);
             if !text.is_empty() {
                 text.push(' ');
@@ -192,13 +220,19 @@ pub enum Kind {
 pub struct Record {
     pub id: u64,
     pub version: u64,
+    /// Oldest version with the same user edits. Repeat reports update
+    /// the activity stamp, but do not invalidate a resolution in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_since: Option<u64>,
     pub kind: Kind,
     pub session: String,
     pub title: String,
     pub text: String,
     pub at: u64,
     pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acknowledged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     // Break ties between resolutions within the same second, even after restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,9 +241,16 @@ pub struct Record {
     pub project: Option<Project>,
 }
 
+impl Record {
+    pub fn dismissed(&self) -> bool {
+        self.kind == Kind::Decision && self.outcome.as_deref() == Some("")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Acknowledge,
+    Dismiss,
     Close,
     Reopen,
 }
@@ -243,6 +284,8 @@ impl Log {
                 && e.outcome.is_none()
         }) {
             if kind == Kind::Incident {
+                old.acknowledged = None;
+                old.repeat_since.get_or_insert(old.version);
                 old.count = old.count.saturating_add(1);
                 old.version += 1;
                 old.at = now();
@@ -255,6 +298,7 @@ impl Log {
         self.entries.push(Record {
             id: self.next,
             version: 1,
+            repeat_since: None,
             kind,
             session: session.into(),
             title: plain(title, 160),
@@ -276,22 +320,36 @@ impl Log {
             .max()
             .unwrap_or_default()
             .saturating_add(1);
-        let Some(e) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.id == id && e.version == version)
-        else {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
             return false;
         };
+        if e.version != version
+            && !(e.kind == Kind::Incident
+                && matches!(change, Change::Acknowledge | Change::Close)
+                && e.repeat_since
+                    .is_some_and(|first| (first..e.version).contains(&version)))
+        {
+            return false;
+        }
         match change {
             Change::Acknowledge
                 if e.kind == Kind::Incident && e.outcome.is_none() && e.acknowledged.is_none() =>
             {
                 e.acknowledged = Some(now())
             }
-            Change::Close if e.outcome.is_none() && !note.trim().is_empty() => {
+            Change::Dismiss if e.kind == Kind::Decision && e.outcome.is_none() => {
+                // An empty outcome is reserved for a dismissal. It can be
+                // reopened from History, never kept as a project answer.
                 e.resolution = Some(sequence);
-                e.outcome = Some(plain(note, 1200))
+                e.outcome = Some(String::new());
+            }
+            Change::Close if e.outcome.is_none() => {
+                let answer = plain(note, 1200);
+                if answer.trim().is_empty() {
+                    return false;
+                }
+                e.resolution = Some(sequence);
+                e.outcome = Some(answer)
             }
             Change::Reopen if e.outcome.is_some() => {
                 // Keep the prior resolution in History.
@@ -307,6 +365,7 @@ impl Log {
             }
             _ => return false,
         }
+        e.repeat_since = None;
         e.version += 1;
         e.at = now();
         true
@@ -328,12 +387,60 @@ impl Log {
         }
     }
 
+    // Keep room for one full UTF-8 answer, its metadata and repeat counters.
+    // Under pressure retire the oldest closed history first. Never sacrifice
+    // open work or the resolution the user is currently saving.
+    fn encode(&mut self, edit: Option<Change>) -> io::Result<Vec<u8>> {
+        self.trim();
+        self.validate()?;
+        let bytes = serde_json::to_vec(self)?;
+        let limit = match edit {
+            Some(Change::Close | Change::Dismiss) => MAX_LOG,
+            // A run of acknowledgements must still leave room for a
+            // 1,200-character resolution and its metadata.
+            Some(Change::Acknowledge) => MAX_LOG - ANSWER_RESERVE,
+            Some(Change::Reopen) | None => MAX_LOG - EDIT_RESERVE,
+        };
+        if bytes.len() <= limit {
+            return Ok(bytes);
+        }
+        let mut closed: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|r| r.outcome.is_some())
+            .collect();
+        closed.sort_unstable_by_key(|r| (r.resolution, r.at, r.id));
+        if matches!(edit, Some(Change::Close | Change::Dismiss)) {
+            closed.pop();
+        }
+        let mut drop_ids = std::collections::HashSet::new();
+        let mut size = bytes.len();
+        for record in closed {
+            if size <= limit {
+                break;
+            }
+            size = size.saturating_sub(serde_json::to_vec(record)?.len() + 1);
+            drop_ids.insert(record.id);
+        }
+        if size > limit {
+            return Err(io::Error::other("inbox full"));
+        }
+        self.entries.retain(|r| !drop_ids.contains(&r.id));
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > limit {
+            return Err(io::Error::other("inbox full"));
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn validate(&self) -> io::Result<()> {
         let mut ids = std::collections::HashSet::new();
         if !self.memory.valid()
             || self.next >= i64::MAX as u64
             || self.entries.iter().any(|r| {
                 r.version == 0
+                    || r.repeat_since
+                        .is_some_and(|first| first == 0 || first >= r.version)
                     || r.version >= i64::MAX as u64
                     || r.id == 0
                     || r.id > self.next
@@ -375,9 +482,11 @@ pub struct Inbox {
 struct ObservedTurn {
     id: u64,
     dismissed: bool,
+    incident_saved: bool,
 }
 
 struct Observation {
+    pane: PaneId,
     project: Option<Project>,
     session: String,
     title: String,
@@ -545,7 +654,7 @@ impl Inbox {
 
     // A user edit succeeds only after commit. An automatic observation
     // can be retried independently without repeating any provider action.
-    fn commit(&mut self, apply: impl FnOnce(&mut Log) -> bool) -> io::Result<bool> {
+    fn commit(&mut self, edit: Option<Change>, apply: impl FnOnce(&mut Log) -> bool) -> io::Result<bool> {
         #[cfg(unix)]
         let _lock;
         let mut next = match &self.store {
@@ -559,12 +668,7 @@ impl Inbox {
         };
         let changed = apply(&mut next);
         if changed {
-            next.trim();
-            next.validate()?;
-            let bytes = serde_json::to_vec(&next)?;
-            if bytes.len() > MAX_LOG {
-                return Err(io::Error::other("inbox full"));
-            }
+            let bytes = next.encode(edit)?;
             match &self.store {
                 #[cfg(unix)]
                 Store::Legacy(dir) => write_json(dir, "inbox.json", &bytes)?,
@@ -577,14 +681,14 @@ impl Inbox {
         Ok(changed)
     }
 
-    fn change(&mut self, apply: impl FnOnce(&mut Log) -> bool) -> bool {
-        let result = self.commit(apply);
+    fn change(&mut self, edit: Option<Change>, apply: impl FnOnce(&mut Log) -> bool) -> bool {
+        let result = self.commit(edit, apply);
         self.unsaved = result.is_err() || !self.pending.is_empty();
         result.unwrap_or(false)
     }
 
     pub fn edit(&mut self, id: u64, version: u64, change: Change, note: &str) -> bool {
-        self.change(|log| log.edit(id, version, change, note))
+        self.change(Some(change), |log| log.edit(id, version, change, note))
     }
 
     pub fn pin(&mut self, session: &str, title: &str, text: &str) {
@@ -620,7 +724,7 @@ impl Inbox {
                 .filter(|(t, _)| *t == turn)
                 .map(|(_, p)| p.clone())
         });
-        if self.change(|log| {
+        if self.change(None, |log| {
             log.add(Kind::Decision, session, title, text, project);
             true
         }) && let Some((pane, update)) = source {
@@ -639,7 +743,7 @@ impl Inbox {
         if self.seen.get(&row.pane).is_some_and(|turn| turn.id == update.id) {
             return;
         }
-        self.seen.insert(row.pane, ObservedTurn { id: update.id, dismissed: false });
+        self.seen.insert(row.pane, ObservedTurn { id: update.id, dismissed: false, incident_saved: false });
         self.origins.remove(&row.pane);
         if let Some(p) = &project {
             self.origins.insert(row.pane, (update.id, p.clone()));
@@ -652,6 +756,7 @@ impl Inbox {
             return;
         }
         self.pending.push_back(Observation {
+            pane: row.pane,
             project,
             session: key(row),
             title: plain(&row.title, 160),
@@ -670,16 +775,19 @@ impl Inbox {
             return;
         }
         let batch = std::mem::take(&mut self.pending);
-        if self.change(|log| {
+        if self.change(None, |log| {
             for Observation {
                 project,
                 session,
                 title,
                 update,
+                ..
             } in &batch
             {
                 if update.failure {
-                    log.add(Kind::Incident, session, title, &update.summary.text, project.clone());
+                    let reason = plain(&update.summary.text, 1200);
+                    let reason = if reason.is_empty() { "Failed without a message" } else { &reason };
+                    log.add(Kind::Incident, session, title, reason, project.clone());
                 }
                 for text in &update.summary.decisions {
                     log.add(Kind::Decision, session, title, text, project.clone());
@@ -687,6 +795,12 @@ impl Inbox {
             }
             true
         }) {
+            for item in batch {
+                if item.update.failure && let Some(turn) = self.seen.get_mut(&item.pane)
+                    && turn.id == item.update.id {
+                    turn.incident_saved = true;
+                }
+            }
             self.retry = Default::default();
         } else {
             self.pending = batch;
@@ -724,6 +838,18 @@ impl Inbox {
         }
     }
 
+    /// The log owns the count only after this exact failure has committed.
+    /// From then on acknowledging or resolving it also silences the live row.
+    pub(crate) fn incident_saved(&self, row: &AgentRow) -> bool {
+        row.mark == super::status::Mark::Failed && row.source.update.as_ref().is_some_and(|u|
+            u.failure && self.seen.get(&row.pane).is_some_and(|turn| turn.id == u.id && turn.incident_saved))
+    }
+
+    pub fn waiting_count(&self, rows: &[AgentRow]) -> usize {
+        self.attention() + rows.iter().filter(|row|
+            super::board::needs_answer(row) && !self.incident_saved(row)).count()
+    }
+
     pub fn attention(&self) -> usize {
         self.records()
             .iter()
@@ -749,6 +875,8 @@ pub fn key(row: &AgentRow) -> String {
 }
 
 pub(super) const MAX_LOG: usize = 4 * 1024 * 1024;
+const ANSWER_RESERVE: usize = 5 * 1024;
+const EDIT_RESERVE: usize = 8 * 1024;
 
 #[cfg(unix)]
 pub(super) fn write_json(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -849,4 +977,64 @@ fn completed_inbox_transaction_releases_lock_even_with_a_duplicate_descriptor() 
     drop(duplicate);
     assert!(lock(dir.path()).is_err());
     drop(next);
+}
+
+#[test]
+fn even_a_full_log_leaves_room_for_answers_without_losing_open_questions() {
+    let mut log = Log::default();
+    let question = "🌍".repeat(1190);
+    let mut bytes = 0;
+    while bytes < MAX_LOG - EDIT_RESERVE - 5200 {
+        log.add(
+            Kind::Decision,
+            "session",
+            "title",
+            &format!("{}{question}", log.next),
+            None,
+        );
+        bytes += serde_json::to_vec(log.entries.last().unwrap())
+            .unwrap()
+            .len()
+            + 1;
+    }
+    let open = log.entries.len();
+    let mut size = log.encode(None).unwrap().len();
+    assert!(size <= MAX_LOG - EDIT_RESERVE);
+    let mut extra = log.clone();
+    for i in 0..3 {
+        extra.add(
+            Kind::Incident,
+            "other",
+            "title",
+            &format!("{i}{question}"),
+            None,
+        );
+    }
+    assert!(extra.encode(None).is_err());
+    let mut acknowledged = log.clone();
+    for incident in &mut acknowledged.entries {
+        size -= serde_json::to_vec(incident).unwrap().len();
+        incident.kind = Kind::Incident;
+        incident.acknowledged = Some(now());
+        size += serde_json::to_vec(incident).unwrap().len();
+        if size > MAX_LOG - ANSWER_RESERVE {
+            break;
+        }
+    }
+    assert!(size < MAX_LOG);
+    assert!(acknowledged.encode(Some(Change::Acknowledge)).is_err());
+    for id in 1..=8 {
+        assert!(log.edit(id, 1, Change::Close, &question));
+        let bytes = log.encode(Some(Change::Close)).unwrap();
+        assert!(bytes.len() <= MAX_LOG);
+        assert_eq!(
+            log.entries.iter().filter(|r| r.outcome.is_none()).count(),
+            open - id as usize
+        );
+        assert!(
+            log.entries
+                .iter()
+                .any(|r| r.id == id && r.outcome.as_ref() == Some(&question))
+        );
+    }
 }

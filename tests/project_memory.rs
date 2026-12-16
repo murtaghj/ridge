@@ -51,6 +51,38 @@ fn update(log: &mut Inbox, edit: Edit, text: &str) {
 }
 
 #[test]
+fn hidden_characters_cannot_enter_shared_memory_or_lock_an_old_profile() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let project = checkout(&home.path().join("project"));
+    let mut inbox = Inbox::open(home.path());
+    let id = record(&mut inbox, &project, 1);
+    let edit = Edit::Keep(id, project.clone());
+    for hidden in ["a\u{200b}b", "a\u{e0001}b"] {
+        assert!(inbox.edit_memory(0, &edit, hidden).is_err());
+    }
+    update(&mut inbox, edit, "Visible answer");
+    let dir = if cfg!(target_os = "macos") {
+        "Library/Application Support/Ridge"
+    } else {
+        ".local/share/ridge"
+    };
+    let path = home.path().join(dir).join("project-memory.json");
+    let old = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Visible answer", "Old\u{200b}answer");
+    fs::write(path, old).unwrap();
+    let mut reopened = Inbox::open(home.path());
+    assert!(!reopened.unsaved);
+    assert_eq!(reopened.lookup(&project, ""), "[]");
+    update(
+        &mut reopened,
+        Edit::Replace(id, project.clone()),
+        "Reviewed answer",
+    );
+    assert!(reopened.lookup(&project, "").contains("Reviewed answer"));
+}
+
+#[test]
 fn worktrees_require_reciprocal_registration_and_stale_paths_cannot_reattach() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();

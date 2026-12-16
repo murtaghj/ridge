@@ -17,6 +17,21 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+## Check the Needs You badge
+
+1. In a disposable home, run `ridge status failed "staging timed out"`
+   from a Ridge tab. Check for a single incident and a badge of one.
+   Acknowledge it and check that the badge clears.
+2. Repeat the command from that tab. The count should return to one.
+   Start a resolution and repeat the report while the editor is open.
+   Save the note and check that History shows one incident with three reports.
+3. Pin a decision, dismiss it and reopen it from History. Check that it
+   returns to Decisions and that dismissal never creates a project answer.
+4. In a **fresh test home only**, start Ridge with invalid JSON in the
+   inbox file. Report a failure and check that it still appears in the
+   badge and list. Move the test file aside. After the retry, the same
+   failure should appear once with **Acknowledge** and **Resolve**.
+
 ## Check related decisions and lessons
 
 Use a disposable Git project and open two sessions. Answer a decision

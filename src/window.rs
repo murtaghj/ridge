@@ -1881,7 +1881,10 @@ impl TermWindow {
                                 }
                                 Act::Pin => app.inbox.pin_from(&card.session, &card.title, &card.message, card.pane.zip(card.update)),
                                 Act::Dismiss => {
-                                    if let Some((pane, update)) = card.pane.zip(card.update) {
+                                    if let Some(r) = card.record {
+                                        app.inbox.edit(r.id, r.version, Change::Dismiss, "");
+                                        self.needs_you.as_mut()?.invalidate_frame();
+                                    } else if let Some((pane, update)) = card.pane.zip(card.update) {
                                         app.inbox.dismiss_suggestion(pane, update);
                                         self.needs_you.as_mut()?.invalidate_frame();
                                     }

@@ -197,7 +197,9 @@ you explicitly choose **Use as draft** on a related entry.
 
 Use **Pin decision** on an ordinary preview to keep the message. For automatic capture,
 ask the agent to finish with a line like the following, or a Markdown
-list under **Open decisions**.
+list under **Open decisions**. Write each decision as a question ending in
+a question mark. Ridge skips completed statements, placeholders such as
+“None” and indented lists of options.
 
 ```text
 DECISION: Keep legacy sign-in for one more release?
@@ -205,6 +207,8 @@ DECISION: Keep legacy sign-in for one more release?
 
 An open decision stays in **Decisions** even if the agent starts another
 turn or the tab closes. **Record answer** saves your answer locally.
+**Dismiss** moves an unwanted decision to History without answering it.
+Use **Reopen** there to put it back.
 **Draft reply** lets you write a message, then **Copy & open** puts it on
 the clipboard and opens the matching tab. Review and paste it there.
 Ridge never types a free-form reply into your shell.
@@ -220,14 +224,18 @@ check the tab before retrying. Ridge never retries automatically.
 **Incidents** groups identical reported failures in the same session,
 including Claude StopFailure events, failed Codex turns and
 `ridge status failed "reason"` from scripts in their own tabs.
-**Acknowledge** removes the item from the badge. **Resolve** saves your
-note to **History**. Both actions change only the log. A monitor must
+**Acknowledge** removes the item from the badge until the next report.
+**Resolve** saves your note to **History** even if the same incident
+repeats while you type. If the log can't be saved, a failed tab still
+appears in Needs You and counts toward the badge. A monitor must
 report a failure for Ridge to know about it.
 
 Message previews stay in memory. The local log contains decision text,
 failure reasons, tab titles, conversation identifiers, project paths, timestamps and any
 answers or notes you record. It retains open items and up to 300 closed
-items. By default this is a private, unencrypted JSON file. On macOS the file is
+items. Near the 4 MiB limit, Ridge removes the oldest closed items first
+and reserves room to answer or dismiss open ones.
+By default this is a private, unencrypted JSON file. On macOS the file is
 `~/Library/Application Support/Ridge/inbox.json`. Linux uses
 `~/.local/share/ridge/inbox.json`. Keep secrets out of decision and
 failure text. Close all Ridge instances before removing the file to

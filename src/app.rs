@@ -644,8 +644,7 @@ impl App {
         let rows = self.agent_rows();
         self.ctx.last_look.retain_current(&rows);
         self.ctx.inbox.sync(&rows);
-        let tracked = rows.iter().filter(|r| r.mark == crate::agent::status::Mark::Failed && r.source.update.as_ref().is_some_and(|u| u.failure)).count();
-        let waiting = board::waiting_count(&rows).saturating_sub(tracked) + self.ctx.inbox.attention();
+        let waiting = self.ctx.inbox.waiting_count(&rows);
         let now = Instant::now();
         if board::any_working(&rows) {
             self.last_working = Some(now);

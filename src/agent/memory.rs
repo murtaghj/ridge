@@ -217,8 +217,8 @@ impl Memory {
                     return Err(CHANGED);
                 }
                 let text = draft.trim();
-                if !matches!(edit, Retire(..)) && !valid_text(text) {
-                    return Err("Use a single line of up to 800 bytes.");
+                if !matches!(edit, Retire(..)) && !shareable(text) {
+                    return Err("Use a single line of up to 800 bytes without hidden characters.");
                 }
                 let mut lesson = matches!(edit, Lesson(..));
                 let via = if matches!(edit, Keep(..) | Lesson(..)) {
@@ -229,6 +229,7 @@ impl Memory {
                                 && r.project.as_ref() == Some(p)
                                 && (r.kind == super::inbox::Kind::Incident) == lesson
                                 && r.outcome.is_some()
+                                && !r.dismissed()
                         })
                         .ok_or(CHANGED)?;
                     if self.kept.iter().any(|k| k.id == *id)
@@ -290,7 +291,7 @@ impl Memory {
             return Some(Answer { json: "[]".into(), count: 0, revision });
         }
         let mut rows = Vec::new();
-        for k in self.ranked(p, term) {
+        for k in self.ranked(p, term).into_iter().filter(|k| shareable(&k.text)) {
             // Explicit wire format. Never serialize the storage object or private metadata.
             let field = if k.lesson { "lesson" } else { "decision" };
             rows.push(serde_json::json!({(field):k.text,"via":k.via,"unix_time":k.at}));
@@ -309,6 +310,12 @@ pub(crate) struct Answer {
     pub json: String,
     count: usize,
     revision: u64,
+}
+
+// Preserve access to older profiles so a user can edit or retire an old
+// entry. Apply the stricter display rules on new saves and agent reads.
+fn shareable(text: &str) -> bool {
+    text.len() <= MAX_TEXT && super::command::displayable(text)
 }
 
 pub(super) fn valid_text(t: &str) -> bool {

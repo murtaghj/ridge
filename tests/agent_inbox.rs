@@ -750,3 +750,142 @@ fn retention_keeps_a_just_answered_old_decision_and_all_pending_questions() {
     );
     assert!(!inbox.records().iter().any(|r| r.id == 3));
 }
+
+#[test]
+fn only_top_level_questions_are_decisions() {
+    let summary = Summary::capture(
+        "**Decision:** Went with Postgres.\n## Open decisions\n- None\n- N/A\n- Which database?\n  - MySQL?\n  - Postgres\n1. **Who owns migration?**\n\n## Notes\n- Also pending?",
+    );
+    assert_eq!(
+        summary.decisions,
+        ["Which database?", "Who owns migration?"]
+    );
+    assert!(
+        Summary::capture("**Decision:** Done.\nOpen decisions:\n- N/A?")
+            .decisions
+            .is_empty()
+    );
+    assert_eq!(
+        Summary::capture("Open decisions:\n  - First?\n    - Option?\n  - Second?").decisions,
+        ["First?", "Second?"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn failure_stays_on_the_board_until_this_turn_is_saved() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let mut inbox = Inbox::open(home.path());
+    inbox.pin("earlier", "test", "Keep?");
+    let dir = if cfg!(target_os = "macos") {
+        "Library/Application Support/Ridge"
+    } else {
+        ".local/share/ridge"
+    };
+    let lock = std::fs::File::open(home.path().join(dir).join("inbox.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut s = claude("Done");
+    s.on_hook(Instant::now(), HookSignal::Failed("timeout".into()));
+    let rows = [row(&s)];
+    inbox.sync(&rows);
+    assert!(inbox.unsaved);
+    assert_eq!(inbox.waiting_count(&rows), 2);
+    let visible = view(&inbox, &rows, View::All);
+    assert!(
+        visible
+            .items
+            .iter()
+            .any(|item| matches!(item,ListItem::Row(r) if r.pane == rows[0].pane))
+    );
+    drop(lock);
+    inbox.flush(true);
+    assert_eq!(inbox.waiting_count(&rows), 2);
+    assert_eq!(cards(&view(&inbox, &rows, View::Incidents)), 1);
+    assert!(
+        !view(&inbox, &rows, View::All)
+            .items
+            .iter()
+            .any(|item| matches!(item, ListItem::Row(_)))
+    );
+    assert!(inbox.edit(2, 1, Change::Acknowledge, ""));
+    assert_eq!(inbox.waiting_count(&rows), 1);
+
+    let path = home.path().join(dir).join("inbox.json");
+    std::fs::write(&path, b"corrupt").unwrap();
+    let mut broken = Inbox::open(home.path());
+    broken.sync(&rows);
+    assert_eq!(broken.waiting_count(&rows), 1);
+    assert_eq!(std::fs::read(path).unwrap(), b"corrupt");
+}
+
+#[test]
+fn acknowledged_failures_resurface_and_only_repeat_events_preserve_a_draft() {
+    let mut log = Inbox::default();
+    let mut status = claude("Done");
+    let mut fail = |log: &mut Inbox| {
+        status.on_hook(Instant::now(), HookSignal::Failed("timeout".into()));
+        let rows = [row(&status)];
+        log.sync(&rows);
+        assert_eq!(log.waiting_count(&rows), 1);
+        rows
+    };
+    fail(&mut log);
+    let rows = fail(&mut log);
+    assert!(log.edit(1, 1, Change::Acknowledge, ""));
+    assert_eq!(log.waiting_count(&rows), 0);
+    let v = log.records()[0].version;
+    fail(&mut log);
+    assert_eq!(log.records()[0].count, 3);
+    assert!(!log.edit(1, 1, Change::Close, "stale"));
+    let rows = fail(&mut log);
+    assert!(log.edit(1, v, Change::Close, "Recovered"));
+    assert_eq!(log.waiting_count(&rows), 0);
+    assert!(!log.edit(1, v, Change::Close, "stale"));
+    fail(&mut log);
+    assert_eq!(log.records().len(), 2);
+}
+
+#[test]
+fn an_empty_failure_still_has_an_incident() {
+    let mut s = claude("Done");
+    s.on_hook(Instant::now(), HookSignal::Failed("  ".into()));
+    let mut log = Inbox::default();
+    let rows = [row(&s)];
+    log.sync(&rows);
+    assert_eq!(log.waiting_count(&rows), 1);
+    assert_eq!(log.records()[0].text, "Failed without a message");
+}
+
+#[test]
+fn dismissing_a_decision_leaves_a_reopenable_history_entry() {
+    use ridge::chrome::strip::Rect;
+    let mut log = Inbox::default();
+    log.pin("alpha", "test", "Unneeded?");
+    let menu = view(&log, &[], View::Decisions);
+    let card = menu
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ListItem::Entry(c) => Some(c),
+            _ => None,
+        })
+        .unwrap();
+    for w in [240.0, 450.0] {
+        assert!(
+            card.actions(Rect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h: 240.0
+            })
+            .iter()
+            .any(|(a, _)| *a == Action::Dismiss)
+        );
+    }
+    assert!(log.edit(1, 1, Change::Dismiss, ""));
+    assert_eq!(log.attention(), 0);
+    assert_eq!(cards(&view(&log, &[], View::History)), 1);
+    assert!(log.records()[0].dismissed());
+    assert!(log.edit(1, 2, Change::Reopen, ""));
+    assert_eq!(log.attention(), 1);
+}

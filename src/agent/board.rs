@@ -102,7 +102,7 @@ pub fn waiting_count(rows: &[AgentRow]) -> usize {
 }
 
 /// Waiting and still wanting an answer; a finished row waits only to be seen.
-fn needs_answer(row: &AgentRow) -> bool {
+pub(super) fn needs_answer(row: &AgentRow) -> bool {
     row.status == Status::Waiting && row.mark != crate::agent::status::Mark::Done
 }
 
