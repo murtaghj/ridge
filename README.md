@@ -759,6 +759,7 @@ The test requires Python 3 and a compatible Codex CLI on PATH.
 
 ## Docs
 
+- [Architecture rule for contributors](AGENTS.md) explains how to keep shared behavior in Rust and isolate native APIs.
 - [Testing Ridge](docs/beta-checks.md) covers the test suite, load checks and manual checks.
 - [Agent notes](docs/agent-notes.md) describe how different agents use the terminal.
 - [Performance baseline](docs/perf.md) records early measurements.
