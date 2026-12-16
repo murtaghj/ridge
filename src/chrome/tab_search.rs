@@ -69,6 +69,7 @@ impl TabRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchAction {
+    Updates,
     Select(PaneId),
     Filter(TabFilter),
     Dismiss,
@@ -77,6 +78,8 @@ pub enum SearchAction {
 
 #[derive(Default)]
 pub struct TabSearch {
+    pub(crate) update_page: Option<super::updates::Page>,
+    pub(crate) update_available: bool,
     pub query: String,
     pub tabs: Vec<TabRow>,
     pub results: Vec<usize>,
@@ -190,6 +193,8 @@ impl TabSearch {
     pub fn click(&mut self, layout: &SearchLayout, (x, y): (f32, f32), pressed: bool) -> Option<SearchAction> {
         let action = if !layout.panel.contains(x, y) {
             Some(SearchAction::Dismiss)
+        } else if layout.updates().is_some_and(|r| r.contains(x,y)) {
+            Some(SearchAction::Updates)
         } else if layout.clear.is_some_and(|r| r.contains(x, y)) {
             Some(SearchAction::Clear)
         } else if layout.all.contains(x, y) {
@@ -250,6 +255,11 @@ pub struct SearchLayout {
 }
 
 impl SearchLayout {
+    pub fn updates(&self) -> Option<Rect> {
+        let w = (self.panel.right() - self.recent.right() - 20.0).min(132.0);
+        (w >= 64.0).then_some(Rect { x: self.panel.right() - w - 12.0, w, ..self.recent })
+    }
+
     pub fn empty_row(&self) -> Rect {
         Rect { y: self.panel.y + HEADER, h: ROW_H, ..self.panel }
     }
@@ -307,6 +317,12 @@ mod tests {
         assert_eq!(menu.click(&layout, layout.all.centre(), false), None);
         assert_eq!(menu.click(&layout, layout.all.centre(), true), None);
         assert_eq!(menu.click(&layout, layout.all.centre(), false), Some(SearchAction::Filter(TabFilter::All)));
+        let updates = layout.updates().unwrap();
+        assert!(updates.x > layout.recent.right());
+        assert_eq!(menu.click(&layout, updates.centre(), true), None);
+        assert_eq!(menu.click(&layout, updates.centre(), false), Some(SearchAction::Updates));
+        assert_eq!(menu.click(&layout, layout.all.centre(), true), None);
+        assert_eq!(menu.click(&layout, updates.centre(), false), None);
         assert!(layout.recent.y + layout.recent.h <= layout.rows[0].1.y);
         assert!(layout.panel.y + layout.panel.h <= size.height - MARGIN);
     }

@@ -7,6 +7,11 @@ use std::io::Read;
 /// the terminal as usual.
 pub fn run(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
+        Some("update") if args.len() == 2 && args[1] == "check" => Some(crate::updates::check_cli()),
+        Some("update") => {
+            eprintln!("usage: ridge update check");
+            Some(2)
+        },
         #[cfg(unix)]
         Some("codex") => Some(crate::agent::codex::launch(&args[1..])),
         #[cfg(unix)]
@@ -293,6 +298,8 @@ mod tests {
     fn an_unknown_command_is_refused_and_no_arguments_start_the_terminal() {
         assert_eq!(run(&[]), None);
         assert_eq!(run(&["stauts".to_string()]), Some(2));
+        assert_eq!(run(&["update".to_string()]), Some(2));
+        assert_eq!(run(&["update".to_string(), "install".to_string()]), Some(2));
         assert_eq!(run(&["--bogus".to_string()]), Some(2));
         assert_eq!(run(&["help".to_string()]), Some(0));
     }

@@ -47,3 +47,14 @@ patch version for compatible fixes.
 Never move a published tag. Fix an issue in a new patch release.
 Creating a tag records the source revision. Publishing a GitHub Release
 with downloads and release notes is a separate step.
+
+For a stable release, mark the published release as latest on GitHub.
+Run `ridge update check` and confirm that the tag and release notes
+match the intended version. Ridge reads the redirect from the repository's
+public latest-release link. Only a stable `vMAJOR.MINOR.PATCH` tag in
+this repository can light the update indicator. A draft or a prerelease
+should never be marked as latest.
+
+The checker only announces releases. Automatic installation will need
+signed packages, signature verification and a way to recover the
+previous installation before Ridge can offer it.

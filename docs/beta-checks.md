@@ -17,6 +17,21 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+## Check for updates
+
+In an isolated home, open the tab dropdown and select **Updates**.
+Turn off **Check GitHub daily**, restart and confirm that it stays off.
+Use **Check now** and compare the result with `ridge update check`.
+Both should point to the same GitHub release. Repeat offline and check
+that an error appears in the panel and that the terminal remains usable.
+In a private run, the switch should be unavailable and a manual check
+should leave `~/.config/ridge/updates.json` unchanged.
+
+To simulate a newer release, quit the test app, set `latest` in its
+temporary `updates.json` to a higher stable tag and leave `paused` true.
+Reopen Ridge. Expect a dot at the tab dropdown and **Update available**
+in the menu. Check again against GitHub to clear the simulated version.
+
 ## Check related decisions and lessons
 
 Use a disposable Git project and open two sessions. Answer a decision

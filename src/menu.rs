@@ -66,6 +66,7 @@ pub fn menus() -> Vec<Menu> {
             role: Role::App,
             entries: vec![
                 plain("About Ridge", About),
+                plain("Check for Updates…", Run(Action::CheckUpdates)),
                 Separator,
                 plain(TAKE_BACK_APPROVALS, Run(Action::TakeBackApprovals)),
                 Separator,
@@ -164,6 +165,7 @@ mod tests {
         let commands: Vec<_> = items().into_iter().map(|i| i.3).collect();
         for expected in [
             Command::About,
+            Command::Run(Action::CheckUpdates),
             Command::Hide,
             Command::HideOthers,
             Command::ShowAll,
@@ -215,7 +217,7 @@ mod tests {
         for (title, key, mods, command) in items() {
             let Command::Run(action) = command else { continue };
             if key.is_empty() {
-                assert!(matches!(action, Action::TakeBackApprovals | Action::NewAgent(_)), "{title} has a shortcut");
+                assert!(matches!(action, Action::CheckUpdates | Action::TakeBackApprovals | Action::NewAgent(_)), "{title} has a shortcut");
                 continue;
             }
             let mut state = ModifiersState::empty();

@@ -1359,6 +1359,61 @@ pub fn draw_find(query: &str, label: &str, rect: Rect, scale: f32, cache: &mut G
     frame.rects.push(RectInstance::shaped(left + typed.min(room) + 1.0, caret_y, (1.5 * s).min(2.0), caret_h, palette::close_button(), RectShape::Plain, 0.0));
 }
 
+pub(crate) fn update_dot(search: Rect, s: f32, frame: &mut Frame) {
+    for (r, colour) in [(5.0, palette::strip()), (3.5, palette::working())] {
+        frame.rects.push(RectInstance::shaped(
+            (search.right() - 3.0 - r) * s, (search.y + 3.0 - r) * s, 2.0 * r * s,
+            2.0 * r * s, colour, RectShape::Circle, 0.0,
+        ));
+    }
+}
+
+pub(crate) fn draw_updates(
+    page: &super::updates::Page, anchor: Rect, updates: &crate::updates::Updates,
+    s: f32, cache: &mut GlyphCache, frame: &mut Frame,
+) {
+    use super::updates::{Action, Layout};
+    let layout = Layout::new(anchor);
+    let panel = layout.panel;
+    let rounded = |r: Rect, ink, radius: f32| RectInstance::shaped(
+        r.x*s, r.y*s, r.w*s, r.h*s, ink, RectShape::RoundedAll, radius*s,
+    );
+    let outside = |r: Rect, n: f32| Rect { x: r.x-n, y: r.y-n, w: r.w+2.0*n, h: r.h+2.0*n };
+    frame.rects.push(rounded(outside(panel,1.0), palette::pill_edge(), 13.0));
+    frame.rects.push(rounded(panel, palette::card(), 12.0));
+    for (action, button) in [(Action::Back, layout.back), (Action::Check, layout.check), (Action::Toggle, layout.daily), (Action::Notes, layout.notes)] {
+        if page.focus == Some(action) {
+            frame.rects.push(rounded(outside(button,3.0), palette::working(), 10.0));
+            frame.rects.push(rounded(outside(button,1.5), palette::card(), 9.0));
+        }
+    }
+    let label = |text: &str, colour, weight| [UiRun { text: text.into(), colour, weight }];
+    let left = layout.daily.x;
+    let right = layout.daily.right();
+    centred_label(cache, "‹ Tabs", palette::title(), layout.back, s, frame);
+    list_line(cache,s,&label(concat!("Ridge ", env!("CARGO_PKG_VERSION")),palette::title(),500),
+        12.0*s,layout.back.right()+4.0,layout.back.centre().1,right,true,&mut frame.glyphs);
+    let ink = if updates.available() { palette::working() } else { palette::active_title() };
+    line(cache,s,&label(&updates.status(), ink, 600),15.0*s,left,panel.y+58.0,right,&mut frame.glyphs);
+    let cy = layout.daily.centre().1;
+    if updates.can_schedule() {
+        let toggle = Rect {x:right-36.0, y:cy-10.0, w:36.0, h:20.0};
+        let on = updates.daily();
+        frame.rects.push(rounded(toggle, if on {palette::working()} else {palette::deny_button()},10.0));
+        let knob = Rect {x:toggle.x + if on {18.0} else {2.0}, y:cy-8.0,w:16.0,h:16.0};
+        frame.rects.push(rounded(knob, if on {palette::strip()} else {palette::active_title()},8.0));
+        line(cache,s,&label("Check GitHub daily",palette::card_body(),400),13.0*s,left,cy,toggle.x-8.0,&mut frame.glyphs);
+    } else {
+        line(cache,s,&label("Daily checks are off for this run",palette::title(),400),12.5*s,left,cy,right,&mut frame.glyphs);
+    }
+    let (check, notes) = (layout.check,layout.notes);
+    let busy = updates.checking();
+    frame.rects.push(rounded(check, if busy {palette::deny_button()} else {palette::working()},8.0));
+    frame.rects.push(rounded(notes,palette::deny_button(),8.0));
+    centred_label(cache,if busy {"Checking…"} else {"Check now"}, if busy {palette::title()} else {palette::strip()},check,s,frame);
+    centred_label(cache,if notes.w < 115.0 {"Notes ↗"} else {"Release notes ↗"},palette::active_title(),notes,s,frame);
+}
+
 /// Draw matching tabs and return when the first visible age needs a refresh.
 pub fn draw_tab_search(
     menu: &super::tab_search::TabSearch, layout: &super::tab_search::SearchLayout,
@@ -1415,8 +1470,13 @@ pub fn draw_tab_search(
         }
         centred_label(cache, label, if chosen { palette::active_title() } else { palette::title() }, button, s, frame);
     }
-    if right - track.right() >= 126.0 {
-        list_line(cache, s, &text("Tab to switch filters", palette::title(), 400), 11.5 * s, track.right() + 8.0, track.centre().1, right, true, &mut frame.glyphs);
+    if let Some(button) = layout.updates() {
+        let title = if menu.update_available && button.w >= 112.0 { "Update available" } else { "Updates" };
+        let ink = if menu.update_available { palette::working() } else { palette::card_body() };
+        list_line(cache, s, &text(title, ink, 500), 12.5*s, button.x, button.centre().1, right, true, &mut frame.glyphs);
+        if button.x - track.right() >= 89.0 {
+            line(cache, s, &text("Tab to switch", palette::title(), 400), 11.5*s, track.right()+10.0, track.centre().1, button.x, &mut frame.glyphs);
+        }
     }
     if layout.rows.is_empty() {
         let message = match (menu.scope, menu.total) {

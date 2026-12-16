@@ -30,6 +30,9 @@ pollster = "1.0.3"
 wgpu = "31"
 winit = "0.30"
 serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+semver = "1"
+tempfile = "3"
 
 [dev-dependencies]
 # Writes PNG snapshots in examples/strip_snapshot.rs; already in the tree via image decoding.
@@ -44,7 +47,6 @@ objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSEvent", "NS
 objc2-foundation = { version = "0.2.2", features = ["NSGeometry", "NSString", "NSValue"] }
 
 [target."cfg(unix)".dependencies]
-tempfile = "3"
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher", "fallible_uint"] }
 zeroize = "1"
 unicode-normalization = "0.1"
