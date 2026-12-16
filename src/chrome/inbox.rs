@@ -1,4 +1,5 @@
 //! Non-blocking updates share the Needs You viewport, never its approval controls.
+pub mod related;
 use super::{
     needs_you::{LastLook, ListItem, format_waited, list_items},
     strip::Rect,
@@ -98,6 +99,8 @@ impl Nav {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
+    pub related: related::Role,
+    pub lesson: bool,
     pub record: Option<Record>,
     pub memory: Option<(u64, Edit)>,
     pub pane: Option<PaneId>,
@@ -117,6 +120,16 @@ pub struct Card {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Related,
+    Back,
+    Browse,
+    UseDraft,
+    Link,
+    Conflict,
+    Unlink,
+    Supersede,
+    Lesson,
+    Hide,
     Open,
     Draft,
     Pin,
@@ -138,6 +151,16 @@ pub enum Action {
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Related => "Related",
+            Self::Back => "Back",
+            Self::Browse => "Browse project",
+            Self::UseDraft => "Use as draft",
+            Self::Link => "Link",
+            Self::Conflict => "Flag conflict",
+            Self::Unlink => "Unlink",
+            Self::Supersede => "Supersede",
+            Self::Lesson => "Keep lesson",
+            Self::Hide => "Hide",
             Self::Draft => "Draft reply",
             Self::Pin => "Pin decision",
             Self::Dismiss => "Dismiss",
@@ -170,6 +193,9 @@ impl Card {
     }
 
     pub fn stamp(&self) -> ((bool, u64), u64) {
+        if let related::Role::Target { id, revision, .. } = self.related {
+            return ((true, id), revision);
+        }
         if self.record.is_none()
             && let Some((rev, edit)) = &self.memory
         {
@@ -216,10 +242,14 @@ impl Card {
     }
 
     pub fn label(&self) -> String {
+        if let Some(label) = self.related.label() {
+            return label.into();
+        }
         let Some(e) = &self.record else {
             return match &self.memory {
                 Some((_, Edit::Global(_))) => "All projects",
                 Some((_, Edit::Project(..))) => "This project",
+                Some(_) if self.lesson => "Kept lesson",
                 Some(_) => "Kept decision",
                 None if self.suggested => "Suggested decision",
                 None => "Idle",
@@ -246,8 +276,11 @@ impl Card {
         }
     }
 
-    pub fn actions(&self, rect: Rect) -> Vec<(Action, Rect)> {
+    fn controls(&self, width: f32) -> Vec<Action> {
         use Action::*;
+        if let Some(buttons) = self.related.controls() {
+            return buttons;
+        }
         let mut buttons = Vec::new();
         match self.record.as_ref() {
             None if self.memory.is_some() => match &self.memory.as_ref().unwrap().1 {
@@ -263,7 +296,7 @@ impl Card {
             },
             Some(r) if r.outcome.is_some() => {
                 if self.memory.is_some() {
-                    buttons.push(Keep);
+                    buttons.push(if r.kind == Kind::Incident { Lesson } else { Keep });
                 }
                 buttons.push(Reopen);
             }
@@ -283,28 +316,54 @@ impl Card {
             }
         }
         // Enter also opens the tab. Keep Dismiss available on narrow cards.
-        if self.pane.is_some() && (!self.suggested || rect.w >= 286.0) {
+        if matches!(self.related, related::Role::Source(_)) {
+            buttons.push(Related);
+        }
+        if self.pane.is_some() && (!self.suggested || width >= 286.0) {
             buttons.push(Open);
         }
         if self.suggested {
             buttons.push(Dismiss);
         }
-        let compact = rect.w < if self.suggested { 452.0 } else { 370.0 };
+        buttons
+    }
+
+    fn columns(width: f32, buttons: &[Action]) -> usize {
+        let slot = if buttons.contains(&Action::Supersede) { 110.0 } else { 78.0 };
+        ((width - 10.0) / slot).floor().max(1.0) as usize
+    }
+
+    pub fn button_extra(&self, width: f32) -> f32 {
+        let buttons = self.controls(width);
+        buttons.len().div_ceil(Self::columns(width, &buttons)).saturating_sub(1) as f32 * 38.0
+    }
+
+    pub fn actions(&self, rect: Rect) -> Vec<(Action, Rect)> {
+        use Action::*;
+        let buttons = self.controls(rect.w);
+        let width = |action| match action {
+            Acknowledge | Record | Conflict | Lesson => 132.0_f32,
+            Pin | UseDraft | Supersede => 116.0,
+            Keep | Manage | Browse => 150.0,
+            Draft => 108.0,
+            Open | Related => 94.0,
+            _ => 82.0,
+        };
+        let compact = rect.w < 28.0 + buttons.iter().map(|&a| width(a) + 8.0).sum::<f32>();
         let mut x = rect.x + if compact { 8.0 } else { 18.0 };
         let mut out = Vec::new();
-        let count = buttons.len() as f32;
-        for action in buttons {
+        let cols = Self::columns(rect.w, &buttons).min(buttons.len());
+        let count = cols as f32;
+        let mut y = rect.y + rect.h - 48.0 - self.button_extra(rect.w);
+        for (i, action) in buttons.into_iter().enumerate() {
+            if i > 0 && i % cols == 0 {
+                x = rect.x + 8.0;
+                y += 38.0;
+            }
             let w = if compact {
                 (rect.w - 16.0 - 6.0 * (count - 1.0)) / count
             } else {
-                match action {
-                    Acknowledge | Record => 132.0_f32,
-                    Pin => 116.0,
-                    Keep | Manage => 150.0,
-                    Draft => 108.0,
-                    Open => 94.0,
-                    _ => 82.0,
-                }
+                width(action)
             }
             .min((rect.right() - x - 8.0).max(0.0));
             if w < 63.0 {
@@ -314,7 +373,7 @@ impl Card {
                 action,
                 Rect {
                     x,
-                    y: rect.y + rect.h - 48.0,
+                    y,
                     w,
                     h: 32.0,
                 },
@@ -326,6 +385,11 @@ impl Card {
 
     pub fn action_label(action: Action, w: f32) -> &'static str {
         match action {
+            Action::Browse if w < 138.0 => "Browse",
+            Action::UseDraft if w < 110.0 => "Draft",
+            Action::Lesson if w < 116.0 => "Lesson",
+            Action::Conflict if w < 80.0 => "Flag",
+            Action::Conflict if w < 110.0 => "Conflict",
             Action::Acknowledge if w < 119.0 => "Ack",
             Action::Record if w < 124.0 => "Record",
             Action::Draft if w < 104.0 => "Draft",
@@ -353,6 +417,7 @@ impl Card {
 /// A decision keeps its own identity even as newer turns arrive. Offer
 /// direct delivery only while the turn that asked it is still current.
 pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
+    let mut index = related::Index::new(inbox);
     let mut nav = Nav {
         unsaved: inbox.unsaved || inbox.overflow,
         overflow: inbox.overflow,
@@ -391,13 +456,16 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
         }
         let mut card = from_row(linked);
         card.record = Some(record.clone());
-        if record.kind == Kind::Decision
-            && record.outcome.is_some()
+        if record.outcome.is_some()
             && let (Some(project), Some(memory)) = (&record.project, inbox.memory())
             && memory.enabled(project)
         {
-            if memory.kept.iter().any(|k| k.id == record.id) {
+            if memory.saved(project, record.id).is_some() {
                 card.background = format!("Kept for {}", project.name());
+            } else if memory.connections.successor(record.id).is_some() {
+                card.background = "Superseded · see Related".into();
+            } else if record.kind == Kind::Incident {
+                card.memory = Some((memory.revision, Edit::Lesson(record.id, project.clone())));
             } else {
                 card.memory = Some((memory.revision, Edit::Keep(record.id, project.clone())));
             }
@@ -419,6 +487,9 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
                 }
             }
         }
+        if let Some(p) = &record.project {
+            index.decorate(&mut card, p, Some(record.id));
+        }
         cards.push(ListItem::Entry(card));
     }
     for row in rows {
@@ -437,6 +508,9 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
                     {
                         card.suggested = true;
                         card.show_question(question);
+                        if let Some(p) = inbox.origin(row.pane, update.id) {
+                            index.decorate(&mut card, p, None);
+                        }
                     } else {
                         card.message = std::mem::take(&mut card.context);
                     }
@@ -468,6 +542,8 @@ fn from_row(row: Option<&AgentRow>) -> Card {
         }
     }
     let mut card = Card {
+        related: Default::default(),
+        lesson: false,
         record: None,
         memory: None,
         pane: row.map(|r| r.pane),
@@ -550,7 +626,7 @@ pub fn filtered(mut items: Vec<ListItem>, view: View, last: &LastLook, changes: 
             View::Incidents => "No open incidents",
             View::History => "No recorded answers or resolved incidents yet",
             View::All => "Nothing needs you",
-            View::Memory => "No kept decisions",
+            View::Memory => "No kept decisions or lessons",
         }));
     }
     rows.insert(0, ListItem::Nav(nav));
@@ -584,6 +660,14 @@ impl Editor {
         let mut draft = String::new();
         if let Some((_, op)) = &mut card.memory {
             match (&*op, action) {
+                (Edit::Lesson(_, p), Action::Lesson) => {
+                    card.title = p.name().to_string();
+                    card.message = format!(
+                        "Write a reusable lesson. Claude, Codex and other programs here can read it, its source and the time it was saved. The incident report and resolution stay private.\n{}",
+                        p.root().display()
+                    );
+                    card.context.clear();
+                }
                 (Edit::Keep(_, p), Action::Keep) | (Edit::Replace(_, p), Action::Replace) => {
                     draft = card
                         .record
@@ -595,20 +679,21 @@ impl Editor {
                         "Claude, Codex and other programs in this project can read this text, its source and the time it was saved.\n{}",
                         p.root().display()
                     );
+                    if action == Action::Replace {
+                        card.message.push_str("\nRidge keeps up to ten earlier versions locally.");
+                    }
                     card.context.clear();
                 }
                 (Edit::Retire(id, p) | Edit::Replace(id, p), Action::Retire) => {
                     *op = Edit::Retire(*id, p.clone());
-                    card.context =
-                        "Remove this from future lookups. The original answer stays in History until it expires."
-                            .into();
+                    card.context = "Remove this entry from future lookups and clear its links and earlier versions. The original log stays in History until it expires.".into();
                 }
                 (Edit::Global(true) | Edit::Project(_, true), Action::Enable) => {
                     card.title = match op {
                         Edit::Project(p, _) => p.name().into(),
                         _ => "All projects".into(),
                     };
-                    card.message = "Allow lookups of kept decisions again?".into();
+                    card.message = "Allow lookups of kept decisions and lessons again?".into();
                     card.context = match op {
                         Edit::Project(p, _) => p.root().display().to_string(),
                         _ => "Projects switched off individually will stay off.".into(),
@@ -629,19 +714,27 @@ impl Editor {
         }
     }
     pub fn confirming(&self) -> bool {
-        matches!(self.action, Action::Retire | Action::Enable)
+        matches!(
+            self.action,
+            Action::Retire
+                | Action::Enable
+                | Action::Link
+                | Action::Unlink
+                | Action::Conflict
+                | Action::Supersede
+        )
     }
     pub fn sharing(&self) -> bool {
-        matches!(self.action, Action::Keep | Action::Replace)
+        matches!(self.action, Action::Keep | Action::Lesson | Action::Replace)
     }
     pub fn limit_warning(&self) -> Option<&'static str> {
         if self.sharing() {
             if self.draft.trim().len() > crate::agent::memory::MAX_TEXT {
-                return Some("Shorten the decision to 800 bytes or less.");
+                return Some("Shorten the text to 800 bytes or less.");
             }
             return self
                 .over_limit
-                .then_some("Nothing added. Decisions can be up to 800 bytes.");
+                .then_some("Nothing added. Limit 800 bytes.");
         }
         self.over_limit
             .then_some("Text too long. Nothing added. Limit 1,200 characters.")
@@ -775,7 +868,7 @@ pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
     global.title = if memory.off { "Off" } else { "On" }.into();
     global.message = "Project memory".into();
     global.context = if memory.off {
-        "Saving and lookups are paused. Your saved decisions are still here."
+        "Saving and lookups are paused. Your saved decisions and lessons are still here."
     } else {
         "Turn off to stop new saves and lookups. Agents keep any text they already received."
     }
@@ -786,7 +879,7 @@ pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
     global.memory = Some((memory.revision, Edit::Global(memory.off)));
     items.push(ListItem::Entry(global));
     let Some(p) = project else {
-        items.push(ListItem::Header("Open a Git project to manage its decisions"));
+        items.push(ListItem::Header("Open a Git project to manage its memory"));
         return items;
     };
     let off = memory.disabled.contains(p);
@@ -815,14 +908,17 @@ pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
     }
     let mut saved = memory.kept.iter().rev().filter(|k| k.project == *p).peekable();
     if saved.peek().is_none() {
-        items.push(ListItem::Header("Choose Keep for project on an answer in History"));
+        items.push(ListItem::Header("Keep an answer or incident lesson from History"));
     }
+    let mut index = related::Index::new(inbox);
     for k in saved {
         let mut card = from_row(None);
         card.title = format!("{} · {:?}", p.name(), k.via);
         card.at = k.at;
         card.message = k.text.clone();
+        card.lesson = k.lesson;
         card.memory = Some((memory.revision, Edit::Replace(k.id, p.clone())));
+        index.decorate(&mut card, p, Some(k.id));
         items.push(ListItem::Entry(card));
     }
     items
@@ -838,13 +934,14 @@ pub fn manage_saved(inbox: &Inbox) -> Vec<ListItem> {
     })];
     let Some(m) = inbox.memory() else { return items };
     items.push(ListItem::Header(if m.kept.is_empty() {
-        "No saved decisions. Select Memory to go back."
+        "No saved items. Select Memory to go back."
     } else {
-        "ALL SAVED DECISIONS   ·   Select Memory to go back"
+        "ALL SAVED ITEMS   ·   Select Memory to go back"
     }));
     for k in m.kept.iter().rev() {
         let mut card = from_row(None);
         card.title = k.project.name().into();
+        card.lesson = k.lesson;
         card.at = k.at;
         card.message = k.text.clone();
         card.context = k.project.root().display().to_string();

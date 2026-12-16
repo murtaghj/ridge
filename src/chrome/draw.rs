@@ -892,10 +892,20 @@ pub fn draw_needs_you(
                     list_line(cache, s, &[run(&card.age(), palette::title(), 400)], by, x, cy, right, true, &mut frame.glyphs)
                 };
                 frame.rects.push(dot(x + 4.0, cy, accent));
+                let title = if rect.w < 420.0
+                    && matches!(card.related, super::inbox::related::Role::Target { .. })
+                {
+                    card.title.split_once("  ·  ").map_or(card.title.as_str(), |(kind, _)| kind)
+                } else {
+                    &card.title
+                };
                 line(
                     cache,
                     s,
-                    &[run(&card.label(), accent, 600), run(&format!("    ·    {}", card.title), palette::title(), 400)],
+                    &[
+                        run(&card.label(), accent, 600),
+                        run(&format!("    ·    {title}"), palette::title(), 400),
+                    ],
                     by,
                     x + 16.0,
                     cy,
@@ -911,10 +921,19 @@ pub fn draw_needs_you(
                     line(cache, s, &[run(text, ink, weight)], px, x, rect.y + 53.0 + 21.0 * k as f32, right, &mut frame.glyphs);
                 }
                 if !card.background.is_empty() {
-                    line(cache, s, &[run(&card.background, palette::working(), 400)], by, x, rect.y + rect.h - 72.0, right, &mut frame.glyphs);
+                    line(
+                        cache,
+                        s,
+                        &[run(&card.background, palette::working(), 400)],
+                        by,
+                        x,
+                        rect.y + rect.h - 72.0 - card.button_extra(rect.w),
+                        right,
+                        &mut frame.glyphs,
+                    );
                 }
                 for (action, bounds) in card.actions(*rect) {
-                    let primary = matches!(action, Action::Reply | Action::Acknowledge | Action::Keep | Action::Enable);
+                    let primary = matches!(action, Action::Reply | Action::Acknowledge | Action::Keep | Action::Lesson | Action::UseDraft | Action::Enable);
                     let (bg, ink) = if primary { (accent, palette::close_button_text()) } else { (palette::deny_button(), palette::active_title()) };
                     frame.rects.push(rounded(bounds, bg, 8.0));
                     centred_label(cache, super::inbox::Card::action_label(action, bounds.w), ink, bounds, s, frame);

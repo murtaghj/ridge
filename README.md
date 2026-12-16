@@ -188,8 +188,8 @@ questions and occasionally highlight a casual offer.
 **Dismiss** returns that message to a plain preview. **Pin decision**
 keeps only the highlighted request in Decisions. Reading or dismissing
 a suggestion leaves the agent untouched.
-Suggestions expire when a new turn starts. A reply always starts with a
-blank draft.
+Suggestions expire when a new turn starts. Replies start blank unless
+you explicitly choose **Use as draft** on a related entry.
 
 Use **Pin decision** on an ordinary preview to keep the message. For automatic capture,
 ask the agent to finish with a line like the following, or a Markdown
@@ -232,33 +232,70 @@ clear the unencrypted log. Project memory has its own storage and retention.
 ### Project memory
 
 **On by default, empty until you choose what to share.** In **Needs You →
-History**, choose **Keep for project** on an answered decision. Check the
-project path, edit the wording and confirm. Only decisions recorded with
-a verified Git project have this option. The lookup returns the text you
-kept, its source and a timestamp. It excludes the original question,
-other answers, incidents and transcripts.
+History**, choose **Keep for project** on an answered decision or **Keep
+lesson** on a resolved incident. A lesson starts blank so the failure and
+resolution don't get copied into it. Write the guidance you want agents
+to use, check the project path and confirm. Both actions require a Git
+project verified when the item was recorded. An older incident without
+that information stays local.
+
+#### Find related work
+
+When a question overlaps with a kept decision or lesson, Ridge previews
+the strongest match on the card. Select **Related** for up to three
+suggestions. **Use as draft** copies the kept wording to an editable
+draft. Review it before sending or recording it. **Hide** removes a
+suggestion from this visit. Neither action changes the shared entry.
+
+Matching runs locally on words in the question and reviewed text. It can
+miss synonyms or suggest an unrelated item. For example, “Disable webhook
+retries” next to “Enable webhook retries” can show **Possible conflict**.
+This hint adds nothing to the badge and changes no decision.
+
+#### Connect decisions and incidents
+
+Choose **Related** on a saved record to see confirmed links, suggestions,
+other records from the same identifiable session and earlier versions.
+**Browse project** includes the remaining records and kept entries from
+that Git project. Select **Back** or press Escape to return.
+
+- **Link** connects two records for your own reference. Pin a suggested
+  question first to give it a permanent record. **Flag conflict** marks
+  two decisions for review. **Unlink** clears either connection. Check
+  both items in the confirmation. Links don't grant access or change
+  agent results.
+- In **Memory**, start on the kept decision you want to use from now on.
+  Open **Related** and select **Supersede** on the decision it replaces.
+  Confirm the direction. Only the current decision remains in lookups.
+- **Replace** edits the wording of one kept item. Ridge keeps up to ten
+  earlier versions per item locally. **Retire** removes the kept entry,
+  its versions and its links. The original private log follows its own
+  retention rules. A link never keeps an expired record alive.
+
+#### Control what agents can retrieve
 
 In **Needs You → Memory**, turn off lookups and new saves everywhere
 or just for the active tab's project. Both switches survive a restart.
 Turning memory back on globally respects individual project settings.
-Agents keep any text they already received. **Replace** changes future
-results and **Retire** removes a decision from memory. **Manage saved**
+Agents keep any text they already received. **Manage saved**
 lets you retire entries even while memory is off or after moving a repo.
 
-- Linked Git worktrees share up to 50 kept decisions. Separate clones
+- Linked Git worktrees share up to 50 kept decisions and lessons in total. Separate clones
   and moved repositories start with their own empty memory and settings.
 - In a Ridge tab, run `ridge decisions` for up to five recent entries
-  or `ridge decisions --query migrations` for a case-insensitive search.
-  Results are JSON, limited to 2 KiB. An empty list means there are no
+  or `ridge decisions --query "webhook retries"` to search. A matching
+  phrase ranks ahead of entries with overlapping terms. Each JSON result
+  includes only the current `decision` or `lesson`, provider and timestamp.
+  The response is limited to 2 KiB. An empty list means there are no
   matches or access is unavailable.
-- Update the Claude Code add-on to version 7 for lookup instructions.
+- Update the Claude Code add-on to version 8 for lookup instructions.
   Integrated Codex can call `ridge_decisions` directly in conversations
   started with memory enabled. Start a new conversation if the tool is
   missing. Codex can remember the tool definition on resume. Standalone
   Codex cannot use it. Set `RIDGE_CODEX_MEMORY=0` to disable the tool in Ridge.
   Use the switches in **Memory** to disable all Ridge lookups.
 
-By default, Ridge stores kept text and both switches in unencrypted
+By default, Ridge stores kept text, earlier versions, private links and settings in unencrypted
 `project-memory.json` beside `inbox.json`. With encrypted storage they
 live in the same SQLCipher database as the inbox. Private runs skip
 project memory. Programs running in the project can use the lookup,

@@ -902,7 +902,13 @@ impl TermWindow {
 
     pub fn filter_needs_you(&mut self, changes: bool, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox) {
         let Some(menu) = self.needs_you.as_mut() else { return };
-        if menu.view == crate::chrome::inbox::View::Memory || menu.changes_only == changes || menu.typing().is_some() { return; }
+        if menu.related.is_some()
+            || menu.view == crate::chrome::inbox::View::Memory
+            || menu.changes_only == changes
+            || menu.typing().is_some()
+        {
+            return;
+        }
         menu.show_changes(changes);
         self.update_needs_you(items, inbox);
         self.window.request_redraw();
@@ -912,14 +918,23 @@ impl TermWindow {
     pub fn update_needs_you(&mut self, items: Vec<ListItem>, inbox: &crate::agent::inbox::Inbox) {
         let Some(menu) = self.needs_you.as_mut() else { return };
         let count = menu.change_count;
-        let mut items = if menu.view == crate::chrome::inbox::View::Memory {
+        let memory_view = menu.view == crate::chrome::inbox::View::Memory;
+        let base = if memory_view {
             if menu.manage_saved {
                 crate::chrome::inbox::manage_saved(inbox)
             } else {
                 crate::chrome::inbox::memory_items(inbox, menu.project.as_ref())
             }
         } else {
-            menu.filtered(items)
+            items
+        };
+        let mut items = if let Some(related) =
+            menu.related.as_ref().and_then(|panel| panel.items(&base, inbox))
+        {
+            related
+        } else {
+            menu.leave_related();
+            if memory_view { base } else { menu.filtered(base) }
         };
         let size: LogicalSize<f32> = self.window.inner_size().to_logical(self.scale as f64);
         crate::chrome::card_text::prepare(&mut items, &menu.items, size.width, self.scale, &self.cache);
@@ -1608,6 +1623,7 @@ impl TermWindow {
                         self.close_needs_you(pane);
                         return Some(pane.map_or(WindowOutcome::Nothing, WindowOutcome::JumpTo));
                     },
+                    Key::Named(NamedKey::Escape) if menu.related.is_some() => menu.leave_related(),
                     Key::Named(NamedKey::Escape) => self.close_needs_you(None),
                     Key::Character(ref c) if menu.presented() && !event.repeat && !self.mods.intersects(ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT) => {
                         if c.eq_ignore_ascii_case("r") && let Some(card) = menu.selected_entry() {
@@ -1661,6 +1677,7 @@ impl TermWindow {
                                 } else { None };
                                 let menu = self.needs_you.as_mut()?;
                                 menu.project = project;
+                                menu.related = None;
                                 menu.manage_saved = false;
                                 menu.view = view;
                                 menu.show_changes(false);
@@ -1679,6 +1696,48 @@ impl TermWindow {
                             let card = card.clone();
                             self.window.request_redraw();
                             match action {
+                                Act::Related => {
+                                    app.inbox.refresh();
+                                    let menu = self.needs_you.as_mut()?;
+                                    menu.related = crate::chrome::inbox::related::Panel::open(
+                                        &card,
+                                        menu.offset,
+                                    );
+                                    menu.offset = 0.0;
+                                    menu.invalidate_frame();
+                                }
+                                Act::Back => self.needs_you.as_mut()?.leave_related(),
+                                Act::Browse | Act::Hide => {
+                                    let menu = self.needs_you.as_mut()?;
+                                    if let Some(panel) = &mut menu.related {
+                                        if action == Act::Browse {
+                                            panel.browse = true;
+                                        } else {
+                                            panel.hide(&card);
+                                        }
+                                    }
+                                    menu.invalidate_frame();
+                                }
+                                Act::UseDraft
+                                | Act::Link
+                                | Act::Conflict
+                                | Act::Supersede
+                                | Act::Unlink => {
+                                    app.inbox.refresh();
+                                    let menu = self.needs_you.as_mut()?;
+                                    if let Some(panel) = &menu.related
+                                        && let Some(memory) = app.inbox.memory()
+                                        && app.inbox.memory_error.is_none()
+                                        && let Some(editor) =
+                                            panel.editor(&menu.items, &card, action, memory)
+                                    {
+                                        if action == Act::UseDraft {
+                                            menu.leave_related();
+                                        }
+                                        menu.editor = Some(editor);
+                                    }
+                                    menu.invalidate_frame();
+                                }
                                 Act::Open => {
                                     if let Some(pane) = card.pane {
                                         self.close_needs_you(Some(pane));

@@ -17,6 +17,24 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+## Check related decisions and lessons
+
+Use a disposable Git project and open two sessions. Answer a decision
+and keep “Enable webhook retries” from History. Resolve a test incident.
+Select **Keep lesson**, check the draft is blank and save “Check webhook
+signatures before retrying delivery”. In the other tab, run
+`ridge decisions --query webhook`. Check the response includes both
+reviewed items and excludes the private resolution and question.
+
+Have the other session ask “Should I disable webhook retries?” Open
+**Related** and choose **Use as draft**. Check that it opens the original
+question with an editable draft. Cancel it. Pin and answer the question,
+then keep “Disable webhook retries”. From this newer decision flag a
+conflict with the old one and link the lesson. Supersede the older
+decision. Check the link and earlier version survive a restart, only the
+current answer and lesson appear in lookups, and turning memory off
+removes the matches. Repeat in an encrypted profile.
+
 ## Exercise encrypted storage
 
 For the isolated command-line checks on macOS or Linux, build the binary and
