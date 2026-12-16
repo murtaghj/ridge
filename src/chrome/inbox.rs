@@ -113,6 +113,7 @@ pub struct Card {
     pub direct: bool,
     pub suggested: bool,
     pub background: String,
+    pub background_line: String,
     pub lines: Vec<String>,
     pub subject_lines: usize,
     pub measured: (u32, u32),
@@ -182,6 +183,10 @@ impl Action {
 }
 
 impl Card {
+    pub(super) fn subject_weight(&self) -> u16 {
+        if self.record.is_some() || self.suggested { 500 } else { 400 }
+    }
+
     fn show_question(&mut self, question: &str) {
         self.message = question.to_owned();
         if let Some((before, after)) = self.context.rsplit_once(question) {
@@ -556,6 +561,7 @@ fn from_row(row: Option<&AgentRow>) -> Card {
         direct: row.is_some_and(|r| r.source.can_reply),
         suggested: false,
         background: String::new(),
+        background_line: String::new(),
         lines: vec![],
         subject_lines: 0,
         measured: (0, 0),

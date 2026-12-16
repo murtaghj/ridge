@@ -19,6 +19,8 @@ impl Terms {
     fn parse(text: &str) -> Self {
         let mut out = Self::default();
         let lower = text.to_lowercase().replace('’', "'");
+        // In "No, enable it" the opening reply doesn't negate the directive.
+        let lower = lower.trim_start().strip_prefix("no,").unwrap_or(&lower);
         let mut negative = false;
         for word in lower.split(|c: char| !c.is_alphanumeric() && c != '\'') {
             if word.is_empty() {
@@ -209,7 +211,16 @@ impl Memory {
                 let score = if k.text.to_lowercase().contains(&term) {
                     usize::MAX
                 } else {
-                    terms.score(&Terms::parse(&k.text), false)?.1
+                    let other = Terms::parse(&k.text);
+                    if terms.subject.len() == 1
+                        && term.chars().all(char::is_alphanumeric)
+                        && other.subject.contains(&terms.subject[0])
+                    {
+                        // Match a single inflected word, e.g. retry vs retries.
+                        1
+                    } else {
+                        terms.score(&other, false)?.1
+                    }
                 };
                 Some((score, k))
             })
@@ -230,6 +241,8 @@ mod tests {
         assert!(conflict("Disable webhook retry"));
         assert!(conflict("Don't enable webhook retries"));
         assert!(!conflict("Should I not disable webhook retries?"));
+        assert!(!conflict("No, enable webhook retries"));
+        assert!(conflict("No, disable webhook retries"));
         assert!(!conflict("Shouldn't we disable webhook retries?"));
         assert!(!conflict("Disable webhook retries only if asked"));
     }

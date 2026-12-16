@@ -916,7 +916,7 @@ pub fn draw_needs_you(
                     let (ink, weight) = if k >= card.subject_lines {
                         (palette::card_body(), 400)
                     } else {
-                        (palette::active_title(), if card.record.is_some() || card.suggested { 500 } else { 400 })
+                        (palette::active_title(), card.subject_weight())
                     };
                     line(cache, s, &[run(text, ink, weight)], px, x, rect.y + 53.0 + 21.0 * k as f32, right, &mut frame.glyphs);
                 }
@@ -924,7 +924,7 @@ pub fn draw_needs_you(
                     line(
                         cache,
                         s,
-                        &[run(&card.background, palette::working(), 400)],
+                        &[run(&card.background_line, palette::working(), 400)],
                         by,
                         x,
                         rect.y + rect.h - 72.0 - card.button_extra(rect.w),

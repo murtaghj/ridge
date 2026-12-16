@@ -241,6 +241,13 @@ that information stays local.
 
 #### Find related work
 
+Browse recorded decisions and incidents in **Needs You → History**.
+To search the wording you kept for this Git project, run
+`ridge decisions --query "webhook retries"` in a Ridge tab. Try a
+distinctive word or code if a longer query misses. Search recognises
+some plural forms, such as `retry` and `retries`. It skips private
+notes, earlier versions and the rest of the transcript.
+
 When a question overlaps with a kept decision or lesson, Ridge previews
 the strongest match on the card. Select **Related** for up to three
 suggestions. **Use as draft** copies the kept wording to an editable

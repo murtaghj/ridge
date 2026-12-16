@@ -1,6 +1,6 @@
 ---
 name: ridge
-description: Use when running inside the Ridge terminal (the RIDGE_SOCKET environment variable is set) and you want the person's attention, want to show progress or the outcome of long-running work on the tab, need them to pick between a few options from a script, or want to look up decisions kept for this Git project. Covers the `ridge notify`, `ridge status`, `ridge ask`, `ridge tab new` and `ridge tab name` commands.
+description: Retrieve approved project decisions and lessons from earlier sessions when the user asks what was agreed, how to resume work, or which project rules apply. Only use in Ridge tabs with RIDGE_SOCKET set. Check the read-only ridge decisions lookup before guessing or asking the user to repeat a decision. Also covers ridge notify, ridge status, ridge ask, ridge tab new and ridge tab name.
 ---
 
 # Ridge

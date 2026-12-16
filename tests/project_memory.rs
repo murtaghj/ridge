@@ -693,6 +693,8 @@ fn old_profile_loads_and_matches_are_bounded_and_conservative() {
     let m: ridge::agent::memory::Memory = serde_json::from_value(original).unwrap();
     assert!(m.valid());
     assert_eq!(m.query(&p, ""), log.lookup(&p, ""));
+    assert!(m.query(&p, "retry").contains("Enable webhook retries"));
+    assert_eq!(m.query(&p, "retry limit"), "[]");
     assert!(
         m.query(&p, "webhook retry")
             .contains("Enable webhook retries")
