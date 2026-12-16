@@ -444,6 +444,29 @@ fn ridge_tab_name_names_the_tab_it_ran_in() {
 
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rejected_scripts_report_failure_instead_of_claiming_delivery() {
+    let (proxy, rx) = EventProxy::channel();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    // Model an inherited socket pointing at a closed tab.
+    let server = HookServer::start(HookServer::path_in(dir.path()), proxy).unwrap();
+    for args in [
+        &["notify", "finished"][..],
+        &["status", "failed", "build failed"],
+        &["tab", "name", "build"],
+        &["tab", "new"],
+        &["ask", "Continue?", "Yes", "No"],
+    ] {
+        let out = ridge(&server, 42, args).wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty());
+        let why = String::from_utf8(out.stderr).unwrap();
+        assert!(why.contains("foreground"), "{args:?} {why}");
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn the_live_server_authenticates_the_requested_pty_before_dispatch() {
     use ridge::pane::{GridSize, Pane};
     let (proxy, rx) = EventProxy::channel();
@@ -464,7 +487,8 @@ fn the_live_server_authenticates_the_requested_pty_before_dispatch() {
     let a = make();
     let b = make();
     // Even the parent process, which knows the socket path, cannot report.
-    send(server.path(), &a.id().0.to_string(), STOP).unwrap();
+    let err = send(server.path(), &a.id().0.to_string(), STOP).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     a.write(format!("{}\n{}\n", b.id().0, a.id().0).into_bytes());
     let (pane, signal) = next_hook(&rx).expect("foreground report");
     assert_eq!(pane, a.id());

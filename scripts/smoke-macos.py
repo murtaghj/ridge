@@ -254,7 +254,7 @@ def quiet_agent(exe, home):
             peer.connect(str(scratch_socket(home, p.pid)))
             peer.sendall(("1\n" + json.dumps(msg)).encode())
             peer.shutdown(socket.SHUT_WR)
-            assert peer.recv(1) == b""
+            assert peer.recv(1) == b"\x15"  # Explicit refusal, never an approval.
         assert "questions 0 in_view" not in log.read_text()
         cli(1, "hook", wait=False, stdin=json.dumps(msg))
         wait_for(p, lambda: "questions 0 in_view" in log.read_text())

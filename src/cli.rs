@@ -107,7 +107,7 @@ fn tell(args: &[String]) -> i32 {
             Message::Tell(report) => match send(socket, &pane, &report) {
                 Ok(()) => 0,
                 Err(why) => {
-                    eprintln!("ridge: couldn't reach Ridge: {why}");
+                    eprintln!("{}", report_failure(&why));
                     1
                 },
             },
@@ -138,16 +138,17 @@ fn ask_outcome(reply: std::io::Result<Option<String>>) -> (i32, Option<String>) 
             None => (1, None),
         },
         Err(why) => {
-            eprintln!("{}", ask_failure(&why));
+            eprintln!("{}", report_failure(&why));
             (1, None)
         },
     }
 }
 
-/// What `ridge ask` says on stderr when nothing came back to print.
+/// Only script commands surface a rejection. Hooks defer to the provider.
 #[cfg(unix)]
-fn ask_failure(why: &std::io::Error) -> String {
-    if matches!(why.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut) {
+fn report_failure(why: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    if matches!(why.kind(), ErrorKind::InvalidData | ErrorKind::TimedOut | ErrorKind::PermissionDenied) {
         format!("ridge: {why}")
     } else {
         format!("ridge: couldn't reach Ridge: {why}")
@@ -284,9 +285,9 @@ mod tests {
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
         assert_eq!(ask_outcome(Err(refused)), (1, None));
         let too_long = std::io::Error::new(std::io::ErrorKind::InvalidData, crate::hook_server::TOO_LONG);
-        assert_eq!(ask_failure(&too_long), "ridge: the answer was too long to deliver");
+        assert_eq!(report_failure(&too_long), "ridge: the answer was too long to deliver");
         let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
-        assert!(ask_failure(&refused).starts_with("ridge: couldn't reach Ridge: "));
+        assert!(report_failure(&refused).starts_with("ridge: couldn't reach Ridge: "));
     }
 
     #[test]

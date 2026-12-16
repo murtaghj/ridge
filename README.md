@@ -536,8 +536,12 @@ on that Mac to check the add-on. Status signals alone carry no choices.
 
 ### The `ridge` command
 
-Anything running in a Ridge tab (a script, a build, any agent) can tell
-Ridge what it is doing. `ridge` is on the PATH inside every tab.
+`ridge` is on the PATH inside every tab. Run it from the tab’s foreground
+program or one of its children. A pipeline stage, a background job or a
+program inside tmux or screen can fall outside that process tree. If Ridge
+rejects a report or question, the command prints a reason to stderr and
+exits 1. To report a build result, run `ridge` after the build finishes
+in the same foreground script, as shown below.
 
 | Command | What happens |
 |---|---|

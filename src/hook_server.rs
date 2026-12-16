@@ -24,6 +24,16 @@ pub const TOO_LONG: &str = "the answer was too long to deliver";
 /// How long either end waits on the other.
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 
+// A lone NAK cannot be a provider answer or a memory response. Keep EOF
+// for accepted one-way reports and dismissed questions, including older
+// running Ridge versions that use the same socket protocol.
+const REFUSED: u8 = 0x15;
+
+fn refused() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied,
+        "report rejected. Run the command in the foreground of its original Ridge tab")
+}
+
 // A weak reference cannot keep a terminal alive or turn into an unrelated
 // descriptor when a pane closes. Look up the live foreground for each report.
 type Terminals = std::collections::HashMap<PaneId, std::sync::Weak<std::fs::File>>;
@@ -94,21 +104,25 @@ impl HookServer {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         std::thread::Builder::new().name("hook server".into()).spawn(move || {
             for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let Some(peer) = Peer::from_stream(&stream) else { continue };
+                let Ok(mut stream) = stream else { continue };
+                let peer = Peer::from_stream(&stream);
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                 let mut message = String::new();
-                if (&stream).take(MAX_MESSAGE).read_to_string(&mut message).is_err() {
+                if (&stream).take(MAX_MESSAGE + 1).read_to_string(&mut message).is_err()
+                    || message.len() as u64 > MAX_MESSAGE {
                     continue;
                 }
                 let Some((pane, body)) = message.split_once('\n') else { continue };
                 let Ok(id) = pane.trim().parse() else { continue };
                 let pane = PaneId(id);
-                let Some(leader) = foreground(pane) else { continue };
-                if !peer.belongs_to(leader) || foreground(pane) != Some(leader) {
+                let Some(peer) = peer.filter(|peer| foreground(pane).is_some_and(|leader| {
+                    peer.belongs_to(leader) && foreground(pane) == Some(leader)
+                })) else {
                     log::debug!("discarded report from outside the foreground pane");
+                    let _ = stream.write_all(&[REFUSED]);
                     continue;
-                }
+                };
                 if let Some(body) = body.strip_prefix("memory-v1 ") {
                     if let Ok(query) = serde_json::from_str::<DecisionQuery>(body)
                         && query.ridge_decisions.as_ref().is_none_or(|q| q.len() <= crate::agent::memory::MAX_QUERY)
@@ -243,13 +257,22 @@ pub(crate) fn memory_request(socket: &Path, pane: &str, term: Option<&str>) -> O
 /// Send one hook report (`ridge hook` does this). Quick to fail: a hook
 /// must never hold its agent up.
 pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
+    let message = hooks::encode(pane, json);
+    if message.len() as u64 > MAX_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the report was too long to deliver"));
+    }
     let mut stream = connect(socket)?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    stream.write_all(hooks::encode(pane, json).as_bytes())?;
+    stream.write_all(message.as_bytes())?;
     // A one-shot client must remain alive until the server has verified it.
     stream.shutdown(std::net::Shutdown::Write)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.read(&mut [0]).map(|_| ())
+    let mut reply = [0];
+    match stream.read(&mut reply)? {
+        0 => Ok(()),
+        _ if reply[0] == REFUSED => Err(refused()),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected response to a report")),
+    }
 }
 
 /// Send a permission request and wait up to `wait` for Ridge's answer
@@ -282,6 +305,9 @@ pub fn ask_script(socket: &Path, pane: &str, json: &str, wait: Duration) -> io::
     })?;
     if bytes.len() as u64 > MAX_MESSAGE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, TOO_LONG));
+    }
+    if bytes == [REFUSED] {
+        return Err(refused());
     }
     let answer = std::str::from_utf8(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(Some(answer.trim().to_string()).filter(|a| !a.is_empty()))
