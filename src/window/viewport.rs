@@ -131,6 +131,9 @@ impl TermWindow {
         let mut chrome = Frame::default();
         let mut lifted = Frame::default();
         let spinner_slots = draw_strip_layers(&view, &layout, self.scale, &mut self.cache, &mut self.title_widths, &mut chrome, &mut lifted);
+        if app.updates.available() {
+            crate::chrome::draw::update_dot(layout.search, self.scale, &mut chrome);
+        }
         if let Some(x) = self.drop_slot.and_then(|i| crate::chrome::strip::drop_marker(&layout, i)) {
             use crate::render::cells::{RectInstance, RectShape};
             let s = self.scale;
@@ -163,7 +166,13 @@ impl TermWindow {
         if let Some(menu) = &mut self.tab_search {
             let size = self.window.inner_size().to_logical(self.scale as f64);
             let search = menu.layout(size, layout.search.right());
-            menu.age_wake = crate::chrome::draw::draw_tab_search(menu, &search, now, &icons, self.scale, &mut self.cache, &mut card);
+            menu.update_available = app.updates.available();
+            if let Some(page) = &menu.update_page {
+                menu.age_wake = None;
+                crate::chrome::draw::draw_updates(page, search.panel, &app.updates, self.scale, &mut self.cache, &mut card);
+            } else {
+                menu.age_wake = crate::chrome::draw::draw_tab_search(menu, &search, now, &icons, self.scale, &mut self.cache, &mut card);
+            }
         }
         if let Some(find) = &self.find {
             let width = self.window.inner_size().width as f32 / self.scale;

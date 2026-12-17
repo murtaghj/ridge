@@ -236,6 +236,9 @@ impl App {
             }
         let mut ctx = AppCtx::new(events, fonts, inbox);
         ctx.shell_tabs_in = shell_tabs_in;
+        if !profile.private() && std::env::var("RIDGE_UPDATE_CHECKS").as_deref() != Ok("0") {
+            ctx.updates = crate::updates::Updates::open(home.as_deref());
+        }
         ctx.inbox_sessions.refresh(&history);
         App {
             ctx,
@@ -459,8 +462,11 @@ impl App {
         }
         let front = self.focus_order.iter().copied().find(|id| self.windows.contains_key(id));
         let Some(wid) = front.or_else(|| self.windows.keys().next().copied()) else {
-            if matches!(action, Action::NewWindow | Action::NewTab | Action::NewAgent(_)) {
+            if matches!(action, Action::NewWindow | Action::NewTab | Action::NewAgent(_) | Action::CheckUpdates) {
                 let opened = self.open_window(event_loop, FirstTab::Spawn(None), None);
+                if action == Action::CheckUpdates && let Some(window) = opened.and_then(|id| self.windows.get_mut(&id)) {
+                    window.menu_action(action, &mut self.ctx);
+                }
                 if let (Action::NewAgent(provider), Some(window)) = (action, opened.and_then(|id| self.windows.get(&id))) {
                     window.start_first_agent(provider);
                 }
@@ -881,6 +887,11 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let (id, event) = match event {
+            UserEvent::ReleaseChecked(result) => {
+                self.ctx.updates.finish(result);
+                for window in self.windows.values() { window.refresh_updates(); }
+                return;
+            }
             UserEvent::Pane { id, event } => {
                 #[cfg(unix)]
                 if matches!(event, crate::events::PaneEvent::HookUsage(..)) {
@@ -911,6 +922,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.preview_drop();
         let now = Instant::now();
+        if self.ctx.updates.due(now) {
+            self.ctx.updates.check(self.ctx.proxy.clone(), false);
+            for window in self.windows.values() { window.refresh_updates(); }
+        }
         for window in self.windows.values_mut() {
             window.run_due(now, &self.ctx);
         }
@@ -924,6 +939,7 @@ impl ApplicationHandler<UserEvent> for App {
         let next = self.windows.values().filter_map(|w| w.next_wake(now))
             .chain(linger).chain(grant).chain(self.ctx.inbox.deadline())
             .chain(self.ctx.inbox.refresh_deadline())
+            .chain(self.ctx.updates.deadline())
             .chain(self.history_timer.deadline()).chain(self.session_timer.deadline()).chain(self.scroll_timer.deadline()).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

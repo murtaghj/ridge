@@ -83,7 +83,7 @@ def instance(exe, home, *flags):
     shell = home / "stand-in"
     shell.write_text(STAND_IN)
     shell.chmod(0o700)
-    env = dict(HOME=str(home), SHELL=str(shell), TMPDIR=str(home) + "/",
+    env = dict(HOME=str(home), SHELL=str(shell), TMPDIR=str(home) + "/", RIDGE_UPDATE_CHECKS="0",
                PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", RUST_LOG="ridge=info")
     log = home / "app.log"
     with log.open("w") as output:

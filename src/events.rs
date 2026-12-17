@@ -9,6 +9,8 @@ use crate::pane::PaneId;
 
 /// Everything that wakes the main thread.
 pub enum UserEvent {
+    /// Completion of the single background release check shared by all windows.
+    ReleaseChecked(Result<semver::Version, &'static str>),
     /// Something happened in one pane's terminal.
     Pane { id: PaneId, event: PaneEvent },
     /// macOS asked Ridge to quit (Cmd+Q, the Dock, logging out); it
@@ -143,7 +145,10 @@ impl EventProxy {
 
     pub fn send(&self, event: PaneEvent) {
         let Some(id) = self.pane else { return };
-        let event = UserEvent::Pane { id, event };
+        self.send_user(UserEvent::Pane { id, event });
+    }
+
+    pub(crate) fn send_user(&self, event: UserEvent) {
         // A closed receiver means the app is shutting down; nothing to do.
         match &self.sink {
             Sink::Winit(p) => {

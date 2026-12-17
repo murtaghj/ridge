@@ -20,6 +20,7 @@ For example, Ridge decides when a tab is working in shared code.
 [`TabSpinners`](src/platform/mod.rs) provides native animation where
 available. Elsewhere Ridge draws the spinner itself.
 
-For a future updater, keep version comparison, update preferences and
-signature verification in shared Rust. Isolate package installation and
-relaunch behind the platform interface.
+[`src/updates.rs`](src/updates.rs) handles release discovery, version
+comparison and update preferences for all platforms. When adding an
+installer, keep signature verification in shared Rust. Isolate package
+installation and relaunch behind the platform interface.

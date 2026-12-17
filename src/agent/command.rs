@@ -12,6 +12,7 @@ pub enum Message {
 }
 
 pub const USAGE: &str = "usage:
+  ridge update check                 check GitHub for a newer release without installing it
   ridge storage create [--import]     enable encrypted storage, optionally copying existing data
   ridge storage backup <new-file>     verify and copy a closed encrypted profile
   ridge --unlock                      open the existing encrypted profile from a terminal

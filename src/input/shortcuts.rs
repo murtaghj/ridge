@@ -21,6 +21,7 @@ pub enum Action {
     NextTab,
     PrevTab,
     SearchTabs,
+    CheckUpdates,
     /// 0–7 select that tab; 8 selects the last tab (like Chrome's 9).
     SelectTab(usize),
     /// Open the needs-you list.
