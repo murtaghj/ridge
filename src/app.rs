@@ -561,6 +561,10 @@ impl App {
         }
         let windows = self.focus_order.iter().filter_map(|id| self.windows.get(id)).map(TermWindow::snapshot).collect();
         let current = sessions::Snapshot { windows };
+        if !quitting && !self.profile.local() && !self.session_timer.retrying()
+            && self.sessions.only_presentation_changed(&current) {
+            return;
+        }
         if let Some(to_write) = self.sessions.to_save(current, !self.windows.is_empty()) {
             // In an encrypted profile the snapshot and its changed text
             // become visible together, even when pane IDs are reused.
@@ -659,15 +663,17 @@ impl App {
             set_dock_badge(waiting);
         }
         let any_open = self.windows.values().any(TermWindow::needs_you_open);
-        let items = if any_open {
+        let plan = if any_open {
             self.ctx.inbox_sessions.sync(&rows, self.windows.values().flat_map(TermWindow::pane_ids));
-            with_plan(inbox_items(&rows, &self.ctx.inbox), self.plan_text())
-        } else { Vec::new() };
+            self.plan_text()
+        } else { None };
+        let mut items = None;
         for window in self.windows.values_mut() {
             window.keep_buttons_placed();
             window.set_board(waiting, awake);
-            if window.needs_you_open() {
-                window.update_needs_you(items.clone(), &self.ctx.inbox, &self.ctx.inbox_sessions);
+            if window.needs_you_changed(&rows, &plan, &self.ctx) {
+                let list = items.get_or_insert_with(|| with_plan(inbox_items(&rows, &self.ctx.inbox), plan.clone()));
+                window.update_needs_you(list.clone(), &self.ctx.inbox, &self.ctx.inbox_sessions);
             }
         }
     }
@@ -916,6 +922,7 @@ impl ApplicationHandler<UserEvent> for App {
             .then(|| self.windows.values().filter_map(|w| w.next_grant_change(now)).min()).flatten();
         let next = self.windows.values().filter_map(|w| w.next_wake(now))
             .chain(linger).chain(grant).chain(self.ctx.inbox.deadline())
+            .chain(self.ctx.inbox.refresh_deadline())
             .chain(self.history_timer.deadline()).chain(self.session_timer.deadline()).chain(self.scroll_timer.deadline()).min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

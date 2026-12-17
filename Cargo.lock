@@ -2144,6 +2144,7 @@ dependencies = [
  "swash",
  "tempfile",
  "tungstenite",
+ "unicode-bidi",
  "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",

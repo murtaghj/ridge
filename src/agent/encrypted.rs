@@ -110,7 +110,8 @@ pub(super) fn gate(home: &Path, creating: bool) -> io::Result<File> {
                 (unsafe { libc::kill(pid, 0) }) == 0
             })
         };
-        if !crate::hook_server::other_ridges(&dir, std::process::id(), alive).is_empty() {
+        if !crate::hook_server::other_ridges(&dir, std::process::id(), alive).is_empty()
+            || crate::hook_server::another_ridge_is_running() {
             return Err(error(
                 "Quit other Ridge windows before enabling encryption.",
             ));
@@ -312,6 +313,13 @@ impl Database {
             return Err(error(
                 "Ridge encryption is already enabled. Use ridge --unlock.",
             ));
+        }
+        // Never let SQLite recover a new database using another profile's
+        // journal. Preserve the old files for recovery, even dangling links.
+        for suffix in ["-journal", "-wal", "-shm"] {
+            if exists(&dir.join(format!("{FILE}{suffix}")))? {
+                return Err(error("Old database files found. Back up the encrypted folder and recover the previous profile before creating a new one."));
+            }
         }
         let staged = tempfile::Builder::new()
             .prefix(".creating-")
@@ -609,6 +617,21 @@ mod tests {
 
     const PASS: &str = "test-only synthetic password";
     const SECRET: &str = "never_plain_marker_04e34a690c";
+
+    #[test]
+    fn create_preserves_orphaned_recovery_files() {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = directory(home.path()).unwrap();
+            storage::create_directory(&dir, 0o077).unwrap();
+            let file = dir.join(format!("{FILE}{suffix}"));
+            std::fs::write(&file, b"pending").unwrap();
+            let err = Database::create(home.path(), PASS, false).unwrap_err();
+            assert!(err.to_string().contains("Old database files"));
+            assert_eq!(std::fs::read(file).unwrap(), b"pending");
+            assert!(!enabled(home.path()).unwrap());
+        }
+    }
 
     fn snapshot() -> Snapshot {
         sessions::from_json(&format!(

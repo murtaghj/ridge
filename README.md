@@ -426,6 +426,8 @@ temporary `.zshenv` live in a private folder under
 `~/Library/Application Support/Ridge`. Ridge checks them before starting
 each pane and skips the launcher if the files have changed. In zsh, Ridge
 runs your startup files and puts the launcher first at the initial prompt.
+Interactive Bash restores the launcher at its first prompt when a custom
+`PROMPT_COMMAND` does not take precedence.
 Hover over a Codex tab or open tab search to see its connection state.
 **Connected** means Ridge has reached the local Codex server. If the
 shell bypasses the launcher or the server is unavailable, the icon
@@ -460,8 +462,11 @@ server’s initialization reply before opening a conversation. A different
 version or an incompatible startup reply produces a warning and opens
 standalone Codex. Your original arguments are preserved.
 It leaves your existing shell startup files and Codex configuration alone.
-A temporary Ridge skill makes the commands below discoverable to that
-server. Set `RIDGE_CODEX_SKILL=0` to skip the skill.
+The relay keeps its temporary socket and skill in Ridge’s private
+directory. The Codex app server and its child commands no longer inherit
+the tab’s Ridge socket. Codex can still use its read-only project lookup,
+send decisions and ask for approvals through the relay. The temporary
+skill explains that workflow. Set `RIDGE_CODEX_SKILL=0` to skip the skill.
 
 Use `RIDGE_CODEX=0 codex` for the standalone CLI. Noninteractive commands,
 login, custom remotes, profiles, resume with explicit permission flags
@@ -491,14 +496,15 @@ command or path (`Bash: npm test -- auth`) and has buttons:
   in the same tab and session. Ridge checks the full command or path,
   the message and the suggested rule and label. Closing the tab ends
   the grant. Ridge leaves Claude's settings unchanged.
-- **Always allow** (`s`): yes, and stop asking for what Claude itself
-  suggested, shown on the row (`Always: Bash(npm test *)`). Offered only
-  when the request suggests a rule or a folder; never a change of mode.
+- **Always allow** (`s`) accepts Claude’s suggested rule or folder.
+  Check where it will apply on the card. The scope can be this session,
+  local or shared project settings, or user settings across all projects.
+  Ridge hides this option when it cannot identify the destination.
 - **Deny** (`d`): no; Claude is told you denied it and carries on.
 
 For edits, writes, MCP tools and requests with extra execution options
 such as running outside the sandbox, choose **Review in tab** to see
-the full request in Claude. Multiline commands, hidden formatting
+the full request in Claude. Multiline commands, right-to-left commands, hidden formatting
 characters and requests too long to display also need review there.
 You can still deny them from Needs You. Ridge only offers longer grants
 when it can show their full scope.

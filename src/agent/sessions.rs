@@ -587,6 +587,21 @@ impl Keeper {
         std::mem::take(&mut self.pending)
     }
 
+    /// Titles can change every spinner tick and frames on every drag.
+    /// Carry them on the next material save or clean quit instead of
+    /// forcing a durable SQLCipher commit just for presentation.
+    pub(crate) fn only_presentation_changed(&self, current: &Snapshot) -> bool {
+        let saved = &self.saved.windows;
+        current.windows.len() == saved.len() && current.windows.iter().zip(saved).all(|(a, b)| {
+            a.active == b.active && a.tabs.len() == b.tabs.len() &&
+                a.tabs.iter().zip(&b.tabs).all(|(new, old)| {
+                    let TabSnap { cwd, agent, command, id, title: _, name } = new;
+                    cwd == &old.cwd && agent == &old.agent && command == &old.command
+                        && id == &old.id && name == &old.name
+                })
+        })
+    }
+
     /// What to write now that `current` sessions are open, if anything.
     /// It stays due until `saved` says the write worked.
     pub fn to_save(&mut self, current: Snapshot, any_windows: bool) -> Option<&Snapshot> {
@@ -957,6 +972,23 @@ mod tests {
         }
         let other = SavedSession::capture("codex; reboot", None, "/tmp".into(), &[]);
         assert_eq!(resume_command(&other), None);
+    }
+
+    #[test]
+    fn encrypted_autosave_coalesces_only_cosmetic_changes() {
+        let mut snapshot = two_windows();
+        let mut keeper = Keeper::new(snapshot.clone());
+        keeper.answer();
+        for n in 0..1000 {
+            snapshot.windows[0].tabs[0].title = Some(format!("step {n}"));
+            snapshot.windows[0].frame = Some(WindowFrame { x: n, y: 0, w: 800, h: 600 });
+            assert!(keeper.only_presentation_changed(&snapshot));
+        }
+        assert!(keeper.to_save(snapshot.clone(), true).is_some());
+        snapshot.windows[0].tabs[0].name = Some("Review".into());
+        assert!(!keeper.only_presentation_changed(&snapshot));
+        keeper.require_initial_save();
+        assert!(!keeper.only_presentation_changed(&two_windows()));
     }
 
     #[test]

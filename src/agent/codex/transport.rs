@@ -134,12 +134,17 @@ pub(super) fn run(
     socket: &Path,
     pane: &str,
 ) -> io::Result<i32> {
+    let home = std::env::home_dir().ok_or_else(|| io::Error::other("No private Ridge directory"))?;
+    let base = crate::agent::storage::socket_dir(&home)?;
     let dir = tempfile::Builder::new()
-        .prefix("ridge-cx-")
+        .prefix("cx-")
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")?;
+        .tempdir_in(base)?;
     use std::os::unix::fs::PermissionsExt;
     let path = dir.path().join("rpc");
+    if path.as_os_str().len() >= 104 || path.to_str().is_none() {
+        return Err(io::Error::other("Private socket path unavailable"));
+    }
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
     let terminal = Terminal::capture()?;
@@ -186,6 +191,12 @@ pub(super) fn run(
             .arg("app-server")
             .arg("--stdio")
             .args(config)
+            // Only the relay should report to Ridge. An agent's own
+            // subprocesses must not inherit the pane's socket credentials.
+            .env_remove("RIDGE_SOCKET")
+            .env_remove("RIDGE_MEMORY_V1")
+            .env_remove("RIDGE_PANE")
+            .env_remove("RIDGE_BIN")
             .env("RIDGE_CODEX_ACTIVE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -451,7 +462,7 @@ fn install_skill(path: &Path) -> Option<std::path::PathBuf> {
     fs::create_dir_all(root.join("ridge")).ok()?;
     fs::write(
         root.join("ridge/SKILL.md"),
-        crate::agent::claude_addon::SKILL,
+        include_str!("../../../assets/codex-skill/SKILL.md"),
     )
     .ok()?;
     root.canonicalize().ok()

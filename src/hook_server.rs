@@ -88,17 +88,21 @@ impl HookServer {
     /// Listen on an unused path and hand each report to its pane.
     pub fn start(path: PathBuf, proxy: EventProxy) -> io::Result<HookServer> {
         let sources = proxy.sources.clone();
-        Self::listen(path, proxy, move |pane| sources.foreground(pane))
+        Self::listen(path, proxy, move |pane| sources.foreground(pane), Peer::is_ridge)
     }
 
     /// Headless integration harnesses have no PTYs. Only their own process
     /// and its children may submit reports to their temporary listener.
     #[doc(hidden)]
     pub fn start_headless(path: PathBuf, proxy: EventProxy) -> io::Result<HookServer> {
-        Self::listen(path, proxy, |_| Some(std::process::id() as i32))
+        // Integration tests execute the relay as a separate test binary.
+        Self::listen(path, proxy, |_| Some(std::process::id() as i32), |_| true)
     }
 
-    fn listen(path: PathBuf, proxy: EventProxy, foreground: impl Fn(PaneId) -> Option<i32> + Send + 'static) -> io::Result<HookServer> {
+    fn listen(path: PathBuf, proxy: EventProxy,
+        foreground: impl Fn(PaneId) -> Option<i32> + Send + 'static,
+        relay: fn(&Peer) -> bool,
+    ) -> io::Result<HookServer> {
         let listener = UnixListener::bind(&path)?;
         // Only this user's programs may report.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -132,6 +136,10 @@ impl HookServer {
                     continue;
                 }
                 if let Some((pane, report)) = crate::agent::codex::Report::decode(&message) {
+                    if !relay(&peer) {
+                        let _ = stream.write_all(&[REFUSED]);
+                        continue;
+                    }
                     let reply = report.event.expects_reply()
                         .then(|| crate::events::Reply::new(stream));
                     proxy.send_to(pane, PaneEvent::Codex(Box::new(report), reply));
@@ -251,7 +259,41 @@ pub(crate) fn memory_request(socket: &Path, pane: &str, term: Option<&str>) -> O
         return None;
     }
     let msg = format!("memory-v1 {}", serde_json::json!({"ridge_decisions": term}));
-    ask_script(socket, pane, &msg, Duration::from_millis(750)).ok().flatten()
+    retry_memory(|wait| ask_script(socket, pane, &msg, wait).ok().flatten())
+}
+
+// Retry only a read-only lookup and only on explicit contention. Waiting in
+// the client keeps the GUI and the shared socket listener responsive. Each
+// attempt rechecks the sender, current project and sharing policy.
+pub(crate) const MEMORY_BUSY: &str = "memory-v1 busy";
+
+fn retry_memory(mut read: impl FnMut(Duration) -> Option<String>) -> Option<String> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(750);
+    for delay in [5, 10, 20, 40, 80, 0] {
+        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+        let reply = read(remaining)?;
+        if reply != MEMORY_BUSY {
+            return Some(reply);
+        }
+        if delay == 0 || std::time::Instant::now() + Duration::from_millis(delay) >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(delay));
+    }
+    None
+}
+
+#[test]
+fn lookup_retries_busy_but_never_retries_a_denial() {
+    let mut calls = 0;
+    let result = retry_memory(|_| {
+        calls += 1;
+        Some(if calls == 1 { MEMORY_BUSY } else { "available" }.into())
+    });
+    assert_eq!(result.as_deref(), Some("available"));
+    assert_eq!(calls, 2);
+    assert_eq!(retry_memory(|_| { calls += 1; None }), None);
+    assert_eq!(calls, 3);
 }
 
 /// Send one hook report (`ridge hook` does this). Quick to fail: a hook

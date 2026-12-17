@@ -8,6 +8,7 @@ use std::sync::Arc;
 /// needed by the inbox. Never look up a conversation by title or folder.
 #[derive(Default)]
 pub struct Sessions {
+    pub(crate) revision: u64,
     tabs: HashMap<String, Arc<TabSnap>>,
     opening: HashMap<String, crate::pane::PaneId>,
     live: std::collections::HashSet<String>,
@@ -15,6 +16,7 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn refresh(&mut self, history: &[HistoryEntry]) {
+        self.revision += 1;
         self.tabs.clear();
         let mut seen = std::collections::HashSet::new();
         for run in history {
@@ -72,6 +74,7 @@ impl Sessions {
                 .map(crate::agent::inbox::key),
         );
         if !self.opening.is_empty() {
+            let before = self.opening.len();
             let present: std::collections::HashSet<_> = panes.collect();
             self.opening.retain(|key, id| {
                 present.contains(id)
@@ -80,10 +83,12 @@ impl Sessions {
                         .iter()
                         .any(|r| r.pane == *id && r.source.session.is_some())
             });
+            if self.opening.len() != before { self.revision += 1; }
         }
     }
 
     pub fn started(&mut self, key: String, pane: crate::pane::PaneId) {
+        self.revision += 1;
         self.opening.insert(key, pane);
     }
 

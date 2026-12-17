@@ -909,10 +909,17 @@ pub fn draw_needs_you(
                     line(cache, s, &[run(&summary, palette::card_body(), 400)], by, rect.x + 2.0, cy, rect.right(), &mut frame.glyphs);
                 }
                 if nav.unsaved {
+                    let message = if nav.overflow {
+                        "Log queue full · some updates were missed. Check the tabs.".into()
+                    } else if let Some(title) = &nav.pending_pin {
+                        format!("Retrying pin · {title}")
+                    } else {
+                        "Log not saved · retry edits. Automatic updates will retry.".into()
+                    };
                     line(
                         cache,
                         s,
-                        &[run(if nav.overflow { "Log queue full · some updates were missed. Check the tabs." } else { "Log not saved · retry edits. Automatic updates will retry." }, palette::waiting(), 500)],
+                        &[run(&message, palette::waiting(), 500)],
                         by,
                         rect.x,
                         rect.y + rect.h - 16.0,

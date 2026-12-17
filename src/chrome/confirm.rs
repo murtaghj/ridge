@@ -368,8 +368,8 @@ mod tests {
 
     #[test]
     fn the_restore_offer_shows_what_it_was_given() {
-        let card = ConfirmCard { scope: CloseScope::RestoreSessions, programs: vec!["Reopen 2 Claude sessions?".into(), "ridge, konohi".into()] };
-        assert_eq!(card_text(&card), ("Reopen 2 Claude sessions?".to_string(), "ridge, konohi".to_string()));
+        let card = ConfirmCard { scope: CloseScope::RestoreSessions, programs: vec!["Reopen 2 Claude sessions?".into(), "ridge, atlas".into()] };
+        assert_eq!(card_text(&card), ("Reopen 2 Claude sessions?".to_string(), "ridge, atlas".to_string()));
         assert_eq!((cancel_label(card.scope), confirm_label(card.scope)), ("Not now", "Reopen"));
     }
 

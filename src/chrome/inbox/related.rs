@@ -141,7 +141,7 @@ impl<'a> Index<'a> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
     stamp: (bool, u64),
     project: Project,

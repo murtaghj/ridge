@@ -119,6 +119,17 @@ impl Peer {
         false
     }
 
+    /// Codex relay messages originate in Ridge itself. A foreground
+    /// process's name and argv are not proof of its executable.
+    pub(crate) fn is_ridge(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let expected = std::env::current_exe().and_then(std::fs::metadata);
+        let actual = executable(self.pid).and_then(|path| path.metadata().ok());
+        matches!((expected, actual), (Ok(a), Some(b))
+            if (a.dev(), a.ino()) == (b.dev(), b.ino())
+                && identity(self.pid).is_some_and(|(_, start)| start == self.start))
+    }
+
     pub(crate) fn project(&self, foreground: i32) -> Option<Project> {
         if !self.belongs_to(foreground) || crate::procinfo::process_cwd(self.pid)? != self.cwd {
             return None;
@@ -127,6 +138,25 @@ impl Peer {
         (Project::at(&crate::procinfo::process_cwd(foreground)?)? == project).then_some(project)
     }
 }
+
+#[cfg(target_os = "linux")]
+fn executable(pid: i32) -> Option<PathBuf> {
+    Some(PathBuf::from(format!("/proc/{pid}/exe")))
+}
+
+#[cfg(target_os = "macos")]
+fn executable(pid: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = [0u8; 4096];
+    // SAFETY: proc_pidpath writes at most the supplied buffer length.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 { return None; }
+    let path = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn executable(_: i32) -> Option<PathBuf> { None }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
@@ -165,6 +195,12 @@ s.recv(1)
             .unwrap();
         let (mut stream, _) = listener.accept().unwrap();
         let peer = Peer::from_stream(&stream).unwrap();
+        assert!(!peer.is_ridge());
+        let pid = std::process::id() as i32;
+        let mut same = Peer { pid, start: identity(pid).unwrap().1, cwd: root.clone() };
+        assert!(same.is_ridge());
+        same.start.1 += 1;
+        assert!(!same.is_ridge());
         let fg = child.id() as i32;
         assert_eq!(peer.project(fg), Some(Project::at(&root).unwrap()));
         assert_eq!(peer.project(fg + 100000), None);

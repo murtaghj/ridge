@@ -385,8 +385,8 @@ fn main() {
             tab(0, 0, 2, "shell — notes", None),
             tab(0, 1, 0, "npm run dev — web", None),
             Item::Run { run: 1, when: "Yesterday 23:59".into(), summary: "2 tabs".into() },
-            tab(1, 0, 0, "claude — konohi", Some("Release 149 checks")),
-            tab(1, 0, 1, "shell — konohi", None),
+            tab(1, 0, 0, "claude — atlas", Some("Review login tests")),
+            tab(1, 0, 1, "shell — atlas", None),
             Item::Run { run: 2, when: "7 Dec 18:12".into(), summary: "1 tab".into() },
             tab(2, 0, 0, "claude — factory", Some("Milestone 1 build log")),
         ];

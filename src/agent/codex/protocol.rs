@@ -219,7 +219,7 @@ impl Report {
                 };
                 // Bind the opaque key to exactly what Ridge displayed. A
                 // socket client cannot reuse it with a different command.
-                use crate::agent::command::displayable;
+                use crate::agent::command::reviewable as displayable;
                 if !displayable(&detail)
                     || detail.len() > 1024
                     || always.as_ref().is_some_and(|l| !displayable(&l.label))

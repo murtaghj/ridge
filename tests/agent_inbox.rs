@@ -104,12 +104,18 @@ fn suggestions_are_for_direct_closing_requests_only() {
         "Do you want tests? Should I open a PR?", "1. Should we keep A?\n2. Should we switch to B?",
         "The installer will ask:\nShould I overwrite existing files?",
         "The CLI asks:\nShould I overwrite existing files?",
-        "DECISION: Choose a target.\nShould I deploy?",
         "## Open decisions\n- Should I deploy?",
         "Why would anyone ask me that?", "Should I deploy the example?\n```\nOK\n```",
     ] {
         assert_eq!(Summary::capture(message).suggestion, None, "{message:?}");
     }
+}
+
+#[test]
+fn a_completed_decision_does_not_hide_a_separate_closing_request() {
+    let info = Summary::capture("Decision: Went with Postgres.\nShould I deploy?");
+    assert!(info.decisions.is_empty());
+    assert_eq!(info.suggestion.as_deref(), Some("Should I deploy?"));
 }
 
 #[test]
@@ -714,6 +720,11 @@ fn locked_inbox_retries_capture_but_never_repeats_a_codex_delivery() {
     );
     inbox.received(9, PaneId(8), "codex-alpha", true);
     assert!(inbox.deliveries[&9].recording_failed());
+    inbox.deliveries.get_mut(&9).unwrap().since = Instant::now() - std::time::Duration::from_secs(125);
+    inbox.sync(&[]);
+    let cards = ridge::chrome::inbox::items(&[], &inbox);
+    assert!(cards.iter().any(|item| matches!(item, ridge::chrome::needs_you::ListItem::Entry(c)
+        if c.record_only && !c.direct && c.background.contains("Sent to Codex"))));
     assert!(inbox.records()[0].outcome.is_none());
     drop(lock);
     inbox.flush(true);
@@ -721,6 +732,8 @@ fn locked_inbox_retries_capture_but_never_repeats_a_codex_delivery() {
     inbox.received(9, PaneId(8), "codex-alpha", true);
     assert!(inbox.records()[0].outcome.is_none());
     assert!(inbox.edit(1, 1, Change::Close, "Proceed"));
+    inbox.sync(&[]);
+    assert!(!inbox.deliveries.contains_key(&9));
     let reopened = Inbox::open(home.path());
     assert_eq!(reopened.records().len(), 3);
     assert_eq!(reopened.attention(), 2);

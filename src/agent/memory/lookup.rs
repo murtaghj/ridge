@@ -97,6 +97,10 @@ mod tests {
             &serde_json::to_vec(&newer).unwrap(),
         )
         .unwrap();
+        let guard = crate::agent::inbox::lock(&dir).unwrap();
+        assert!(matches!(window.try_memory_answer(&p, Some("webhook")), Err(err)
+            if err.kind() == std::io::ErrorKind::WouldBlock));
+        drop(guard);
         let answer = window.memory_answer(&p, Some("webhook")).unwrap();
         let now = Instant::now();
         let mut last = None;

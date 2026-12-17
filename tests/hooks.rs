@@ -72,7 +72,7 @@ fn a_permission_request_waits_for_its_answer() {
     let (pane, message, always, session, reply) = next_ask(&rx).expect("the request arrives");
     assert_eq!((pane, message.as_str()), (PaneId(5), "Needs your permission to use Bash"));
     let always = always.expect("something lasting to grant");
-    assert_eq!((always.label.as_str(), session.as_deref()), ("Bash(npm test *)", Some("s1")));
+    assert_eq!((always.label.as_str(), session.as_deref()), ("Bash(npm test *) · local project settings", Some("s1")));
     // The whole rule rides along, for a grant to match on.
     assert_eq!(always.rule.as_deref().unwrap(), r#"{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test *"}],"behavior":"allow","destination":"localSettings"}"#);
     // However long the user takes (well past the channel's own timeouts).

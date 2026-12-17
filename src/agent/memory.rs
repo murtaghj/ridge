@@ -171,8 +171,15 @@ pub enum Edit {
 }
 
 impl Memory {
+    // A mount can acquire a different device number. Revocations follow
+    // the canonical path, while granting access to notes still requires
+    // the full identity of the original checkout.
+    pub fn disabled_for(&self, p: &Project) -> bool {
+        self.disabled.iter().any(|old| old.root == p.root)
+    }
+
     pub fn enabled(&self, p: &Project) -> bool {
-        !self.off && !self.disabled.contains(p)
+        !self.off && !self.disabled_for(p)
     }
 
     pub fn valid(&self) -> bool {
@@ -205,7 +212,7 @@ impl Memory {
                 if !p.current() {
                     return Err(CHANGED);
                 }
-                self.disabled.retain(|old| old != p);
+                self.disabled.retain(|old| old.root != p.root);
                 if !on {
                     self.disabled.push(p.clone())
                 }
@@ -314,6 +321,18 @@ pub(crate) struct Answer {
 
 // Preserve access to older profiles so a user can edit or retire an old
 // entry. Apply the stricter display rules on new saves and agent reads.
+#[test]
+fn a_device_change_does_not_unmute_a_project_or_reidentify_notes() {
+    let mut p = Project { root: "/repo".into(), dev: 1, inode: 2, created: None };
+    let mut m = Memory::default();
+    m.disabled.push(p.clone());
+    p.dev += 1;
+    assert_ne!(p, m.disabled[0]);
+    assert!(!m.enabled(&p));
+    p.root = "/elsewhere".into();
+    assert!(m.enabled(&p));
+}
+
 fn shareable(text: &str) -> bool {
     text.len() <= MAX_TEXT && super::command::displayable(text)
 }

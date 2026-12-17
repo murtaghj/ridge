@@ -67,7 +67,7 @@ const NAME_KEY: &str = "ridge_name";
 /// `text` as a tab's name: nothing that isn't to be seen, and not long.
 pub fn name_of(text: &str) -> Option<String> {
     let name: String = text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(NAME_MAX).collect();
-    (!name.is_empty()).then_some(name)
+    displayable(&name).then_some(name)
 }
 
 /// The tab asked for in a received `message`, and the pane that asked.
@@ -76,12 +76,12 @@ pub fn decode_tab(message: &str) -> Option<(crate::pane::PaneId, NewTab)> {
     let report: serde_json::Value = serde_json::from_str(json).ok()?;
     let tab = report.get(TAB_KEY)?;
     let cwd = std::path::PathBuf::from(tab.get("cwd")?.as_str()?);
-    if !cwd.is_absolute() || !displayable(cwd.to_str()?) { return None; }
+    if !cwd.is_absolute() || !reviewable(cwd.to_str()?) { return None; }
     let command = match tab.get("command") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => match value.as_str()? {
             "" => None,
-            cmd if displayable(cmd) && cmd.chars().count() <= COMMAND_MAX => Some(cmd.to_owned()),
+            cmd if reviewable(cmd) && cmd.chars().count() <= COMMAND_MAX => Some(cmd.to_owned()),
             _ => return None,
         },
     };
@@ -89,6 +89,14 @@ pub fn decode_tab(message: &str) -> Option<(crate::pane::PaneId, NewTab)> {
 }
 
 const TAB_KEY: &str = "ridge_tab";
+
+// Strong right-to-left text can reorder shell tokens in a shaped line.
+// Use the provider's own review screen for those commands. Ordinary
+// conversations and names still support right-to-left languages.
+pub(crate) fn reviewable(text: &str) -> bool {
+    use unicode_bidi::{bidi_class, BidiClass};
+    displayable(text) && !text.chars().any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL))
+}
 
 /// Commands are shown verbatim. Reject hidden characters instead of
 /// silently changing the command that would be run.
@@ -140,8 +148,8 @@ pub fn message(args: &[String], cwd: &std::path::Path) -> Result<Message, String
             }
             let command: Vec<String> = words.iter().map(|w| crate::input::paste::shell_word(w)).collect();
             let command = command.join(" ");
-            if !dir.to_str().is_some_and(displayable) || (!command.is_empty() && !displayable(&command)) {
-                return Err("ridge: the folder and command must be visible text".to_string());
+            if !dir.to_str().is_some_and(reviewable) || (!command.is_empty() && !reviewable(&command)) {
+                return Err("ridge: the folder or command includes hidden or right-to-left characters that can't be safely reviewed here".to_string());
             }
             let length = command.chars().count();
             if length > COMMAND_MAX {
@@ -229,6 +237,10 @@ mod tests {
         // No name: back to the one Ridge works out.
         assert_eq!(named(&["tab", "name"]).1, None);
         assert_eq!(named(&["tab", "name", "  "]).1, None);
+        assert_eq!(name_of("dev\u{202e}prod"), None);
+        assert_eq!(name_of("de\u{200b}v"), None);
+        assert!(name_of("שלום").is_some());
+        assert!(run(&["tab", "new", "--", "echo", "שלום"]).is_err());
         // A new tab can come with its name.
         let made = tab(&["tab", "new", "--name", "Dev server", "--team", "--", "npm", "run", "dev"]);
         assert_eq!((made.name.as_deref(), made.team, made.command.as_deref()), (Some("Dev server"), true, Some("npm run dev")));

@@ -102,8 +102,13 @@ fi
 function _ridge_restore_launcher() {
     emulate -L zsh
     precmd_functions=(${precmd_functions:#_ridge_restore_launcher})
-    if [[ -x "$_ridge_tools_dir/codex" && ${RIDGE_CODEX-} != 0 ]]; then
+    if [[ -x "$_ridge_tools_dir/codex" && "$_ridge_tools_dir/codex" -ef "$RIDGE_BIN" && ${RIDGE_CODEX-} != 0 ]]; then
         path=("$_ridge_tools_dir" "${(@)path:#$_ridge_tools_dir}")
+    else
+        path=("${(@)path:#$_ridge_tools_dir}")
+        if [[ ${RIDGE_CODEX-} != 0 ]]; then
+            print -u2 'Ridge skipped a changed Codex launcher. Use ridge codex.'
+        fi
     fi
     unset _ridge_tools_dir
     unfunction _ridge_restore_launcher
@@ -113,6 +118,23 @@ if [[ -r "${ZDOTDIR-$HOME}/.zshenv" ]]; then
     source "${ZDOTDIR-$HOME}/.zshenv"
 fi
 "#;
+
+// Bash runs this hook only if the user has no existing prompt command.
+// A hook installed by their startup files takes precedence. No user path
+// is interpolated into shell source.
+const BASH_PROMPT: &str = r#"if [[ -n ${RIDGE_LAUNCH_DIR-} ]]; then
+    if [[ ${RIDGE_CODEX-} != 0 ]]; then
+        if [[ -x "$RIDGE_LAUNCH_DIR/codex" && "$RIDGE_LAUNCH_DIR/codex" -ef "$RIDGE_BIN" ]]; then
+            case "$PATH" in
+                "$RIDGE_LAUNCH_DIR":*) ;;
+                *) export PATH="$RIDGE_LAUNCH_DIR:$PATH" ;;
+            esac
+        else
+            printf '%s\n' 'Ridge skipped a changed Codex launcher. Use ridge codex.' >&2
+        fi
+    fi
+    unset RIDGE_LAUNCH_DIR
+fi"#;
 
 pub fn configure_shell(
     program: Option<&str>,
@@ -124,11 +146,12 @@ pub fn configure_shell(
         return;
     };
     if let Some(path) = vars.get_mut("PATH") {
+        let shell = program.and_then(|p| Path::new(p).file_name()?.to_str());
         *path = format!("{bin}:{path}");
-        if program
-            .and_then(|p| Path::new(p).file_name())
-            .is_some_and(|s| s == "zsh")
-        {
+        if shell == Some("bash") && env::var_os("PROMPT_COMMAND").is_none() {
+            vars.insert("RIDGE_LAUNCH_DIR".into(), bin.into());
+            vars.insert("PROMPT_COMMAND".into(), BASH_PROMPT.into());
+        } else if shell == Some("zsh") {
             zsh_startup(vars, bin, env::var("ZDOTDIR").ok());
         }
     }
@@ -322,6 +345,24 @@ mod tests {
         assert_eq!(other.path().read_dir().unwrap().count(), 0);
     }
 
+    #[test]
+    fn interactive_bash_restores_the_launcher_after_a_path_edit() {
+        use std::process::Stdio;
+        if !Path::new("/bin/bash").exists() { return; }
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = launcher_files(temp.path()).unwrap();
+        fs::write(temp.path().join(".bashrc"), "export PATH=/usr/bin:/bin\n").unwrap();
+        let mut shell = Command::new("/bin/bash")
+            .env_clear().env("HOME", temp.path())
+            .env("RIDGE_LAUNCH_DIR", dir.path()).env("RIDGE_BIN", env::current_exe().unwrap())
+            .env("PROMPT_COMMAND", BASH_PROMPT).env("PATH", "/bin:/usr/bin")
+            .args(["--noprofile","-i"]).stdin(Stdio::piped())
+            .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        shell.stdin.take().unwrap().write_all(b"type -P codex; exit\n").unwrap();
+        let result = shell.wait_with_output().unwrap();
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), dir.path().join("codex").to_str().unwrap());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn login_zsh_keeps_the_launcher_after_user_path_edits() {
@@ -348,6 +389,7 @@ mod tests {
         zsh_startup(&mut env, launcher_path(launcher).unwrap(), None);
         let mut shell = Command::new("/bin/zsh")
             .env_clear()
+            .env("RIDGE_BIN", env::current_exe().unwrap())
             .env("HOME", home)
             .env("PATH", format!("{}:/bin:/usr/bin", launcher.display()))
             .envs(env)

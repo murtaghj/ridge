@@ -22,7 +22,7 @@ enum Decision {
     Questions(Vec<Field>),
 }
 
-use crate::agent::command::displayable as visible;
+use crate::agent::command::reviewable as visible;
 
 pub(super) fn file_changes(changes: &[Value]) -> Option<String> {
     let mut details = Vec::new();

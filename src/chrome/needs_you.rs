@@ -271,7 +271,26 @@ impl LastLook {
     }
 }
 
+// Compare before cloning history, ranking results or shaping card text.
+#[derive(PartialEq)]
+struct Sources {
+    revision: u64,
+    history: u64,
+    unsaved: bool,
+    overflow: bool,
+    error: Option<&'static str>,
+    view: super::inbox::View,
+    search: super::inbox::search::Search,
+    related: Option<super::inbox::related::Panel>,
+    project: Option<crate::agent::memory::Project>,
+    manage: bool,
+    changes: bool,
+    age: Instant,
+    active: Option<PaneId>,
+}
+
 pub struct NeedsYouMenu {
+    sources: Option<(Sources, Vec<AgentRow>, Option<PlanView>)>,
     pub search: super::inbox::search::Search,
     pub related: Option<super::inbox::related::Panel>,
     pub view: super::inbox::View,
@@ -306,9 +325,30 @@ impl NeedsYouMenu {
     /// Opens with the first row selected.
     pub fn new(items: Vec<ListItem>) -> NeedsYouMenu {
         let change_count = items.iter().filter(|i| matches!(i, ListItem::Row(_))).count();
-        let mut menu = NeedsYouMenu { search: Default::default(), related: None, manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
+        let mut menu = NeedsYouMenu { sources: None, search: Default::default(), related: None, manage_saved: false, project: None, age_wake: Instant::now() + Duration::from_secs(30), view: Default::default(), editor: None, last_look: LastLook::default(), changes_only: false, change_count, items, selected: None, typing: None, editor_hidden: false, offset: 0.0, presented: false, frame_drawn: None, review: None, visible_since: Vec::new(), settle_wake: None, opened_at: None };
         menu.selected = menu.rows().first().copied();
         menu
+    }
+
+    pub(crate) fn invalidate_sources(&mut self) {
+        self.sources = None;
+    }
+
+    pub(crate) fn sources_changed(&mut self, rows: &[AgentRow], plan: &Option<PlanView>,
+        inbox: &crate::agent::inbox::Inbox, history: u64, active: Option<PaneId>) -> bool {
+        let inputs = Sources {
+            revision: inbox.revision(), history, unsaved: inbox.unsaved,
+            overflow: inbox.overflow, error: inbox.memory_error,
+            view: self.view, search: self.search.clone(), related: self.related.clone(),
+            project: self.project.clone(), manage: self.manage_saved, changes: self.changes_only,
+            age: self.age_wake, active,
+        };
+        if let Some((previous, live, usage)) = &self.sources
+            && previous == &inputs && usage == plan && live == rows {
+            return false;
+        }
+        self.sources = Some((inputs, rows.to_vec(), plan.clone()));
+        true
     }
 
     /// Opens in `window`, its first row selected if that is seen.
@@ -1679,6 +1719,26 @@ mod tests {
         fn key_roomy(&self, key: &str) -> Option<ListHit> {
             self.key_answer(key, LogicalSize::new(1200.0, 900.0), 1000.0)
         }
+    }
+
+    #[test]
+    fn unchanged_batches_skip_history_and_search_work() {
+        let mut inbox = crate::agent::inbox::Inbox::default();
+        let mut menu = NeedsYouMenu::new(vec![]);
+        let mut live = [row(1, Status::Waiting, 2)];
+        assert!(menu.sources_changed(&live, &None, &inbox, 0, None));
+        for _ in 0..1000 {
+            assert!(!menu.sources_changed(&live, &None, &inbox, 0, None));
+        }
+        live[0].title.push('!');
+        assert!(menu.sources_changed(&live, &None, &inbox, 0, None));
+        menu.search.query.push('a');
+        assert!(menu.sources_changed(&live, &None, &inbox, 0, None));
+        inbox.pin("project", "task", "Ship?");
+        assert!(menu.sources_changed(&live, &None, &inbox, 0, None));
+        menu.age_wake += Duration::from_secs(30);
+        assert!(menu.sources_changed(&live, &None, &inbox, 0, None));
+        assert!(menu.sources_changed(&live, &None, &inbox, 1, None));
     }
 
     fn row(pane: u64, status: Status, mins: u64) -> AgentRow {

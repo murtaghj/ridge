@@ -933,8 +933,15 @@ impl TermWindow {
             return;
         }
         menu.show_changes(changes);
+        menu.invalidate_sources();
         self.update_needs_you(items, inbox, sessions);
         self.window.request_redraw();
+    }
+
+    pub fn needs_you_changed(&mut self, rows: &[AgentRow], plan: &Option<crate::agent::usage::PlanView>, app: &AppCtx) -> bool {
+        let active = self.active_id();
+        self.needs_you.as_mut().is_some_and(|menu|
+            menu.sources_changed(rows, plan, &app.inbox, app.inbox_sessions.revision, active))
     }
 
     /// Keep an open list current.
@@ -1901,7 +1908,13 @@ impl TermWindow {
                                 }
                                 _ => {
                                     let menu = self.needs_you.as_mut()?;
-                                    menu.editor = Some(Editor::new(card, action));
+                                    let mut editor = Editor::new(card, action);
+                                    if action == Act::Record
+                                        && let Some(text) = editor.card.record.as_ref().and_then(|r| app.inbox.unrecorded(r)) {
+                                        editor.draft = text.into();
+                                        editor.warning = Some("Already sent to Codex. Record saves this answer locally.");
+                                    }
+                                    menu.editor = Some(editor);
                                     menu.invalidate_frame();
                                 }
                             }
@@ -2171,14 +2184,21 @@ impl TermWindow {
                     let p = peer.project(self.tabs.get(i)?.foreground()?.pid)?;
                     (self.pane_project(id)? == p).then_some(p)
                 };
-                let response = project().and_then(|p| {
-                    let answer = app.inbox.memory_answer(&p, term.as_deref())?;
-                    (project()? == p).then_some((p, answer))
-                });
+                let response = if let Some(p) = project() {
+                    match app.inbox.try_memory_answer(&p, term.as_deref()) {
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            reply.send(crate::hook_server::MEMORY_BUSY);
+                            return WindowOutcome::Nothing;
+                        }
+                        Ok(Some(answer)) if project() == Some(p.clone()) => Some((p, answer)),
+                        _ => None,
+                    }
+                } else { None };
                 let sent = reply.send(response.as_ref().map_or("[]", |(_, a)| a.json.as_str()));
                 if let Some(pane) = self.tabs.get_mut(i) {
                     Lookup::observe(&mut pane.memory_lookup, response, sent, Instant::now());
                 }
+                if let Some(menu) = &mut self.needs_you { menu.invalidate_sources(); }
             }
             PaneEvent::Wakeup => {
                 if active {

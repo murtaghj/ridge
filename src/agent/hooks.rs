@@ -298,6 +298,14 @@ fn suggested_rule(report: &serde_json::Value) -> Option<Lasting> {
             .collect::<Option<_>>()?;
         rules.join(", ")
     };
+    let scope = match suggestion["destination"].as_str()? {
+        "session" => "this session",
+        "localSettings" => "local project settings",
+        "projectSettings" => "shared project settings",
+        "userSettings" => "user settings, all projects",
+        _ => return None,
+    };
+    let label = format!("{label} · {scope}");
     if !reviewable(&label) { return None; }
     let rule = Some(suggestion)
         .filter(|s| s["type"] == "addRules")
@@ -386,7 +394,7 @@ pub fn decode_permission(message: &str) -> Option<(PaneId, Option<Lasting>)> {
 pub const TOOL_MAX: usize = 120;
 
 fn reviewable(text: &str) -> bool {
-    text.len() <= 1024 && text.trim() == text && super::command::displayable(text)
+    text.len() <= 1024 && text.trim() == text && super::command::reviewable(text)
 }
 
 /// Validate the whole input before compacting it and again before a grant.
@@ -722,8 +730,10 @@ mod tests {
     #[test]
     fn always_is_offered_only_for_a_lasting_rule() {
         let label = |json: &str| lasting(json).map(|l| l.label);
-        assert_eq!(label(ASK_RULE).as_deref(), Some("Bash(npm test *)"));
-        assert_eq!(label(ASK_DIR).as_deref(), Some("access to /tmp/x"));
+        assert_eq!(label(ASK_RULE).as_deref(), Some("Bash(npm test *) · local project settings"));
+        assert_eq!(label(ASK_DIR).as_deref(), Some("access to /tmp/x · this session"));
+        assert!(label(&ASK_RULE.replace("localSettings", "userSettings")).unwrap().ends_with("all projects"));
+        assert!(label(&ASK_RULE.replace("localSettings", "unknown")).is_none());
         // A change of mode is too much to hand out from a list.
         assert_eq!(label(ASK_BARE), None);
         assert_eq!(label(&hook("Stop", "")), None);
@@ -760,7 +770,7 @@ mod tests {
     #[test]
     fn a_permission_request_survives_the_trip() {
         let message = encode("9", &compact(ASK_DIR).unwrap());
-        let dir = Lasting { label: "access to /tmp/x".into(), rule: None };
+        let dir = Lasting { label: "access to /tmp/x · this session".into(), rule: None };
         assert_eq!(decode_permission(&message), Some((PaneId(9), Some(dir))));
         let message = encode("9", &compact(ASK_RULE).unwrap());
         assert!(decode_permission(&message).unwrap().1.unwrap().rule.is_some(), "the rule rides along");

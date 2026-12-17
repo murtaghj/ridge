@@ -34,6 +34,7 @@ pub struct Nav {
     pub incidents: usize,
     pub unsaved: bool,
     pub overflow: bool,
+    pub pending_pin: Option<String>,
     /// Number of cards in this tab before applying New & updated.
     pub filtered_total: Option<usize>,
     pub memory: bool,
@@ -118,6 +119,7 @@ pub struct Card {
     pub at: u64,
     pub update: Option<u64>,
     pub direct: bool,
+    pub record_only: bool,
     pub suggested: bool,
     pub background: String,
     pub background_lines: Vec<String>,
@@ -334,7 +336,7 @@ impl Card {
             r => {
                 if self.direct {
                     buttons.push(Reply);
-                } else if self.pane.is_some() {
+                } else if self.pane.is_some() && !self.record_only {
                     buttons.push(Draft);
                 }
                 buttons.push(if r.is_some() { Record } else { Pin });
@@ -451,6 +453,7 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
     let mut nav = Nav {
         unsaved: inbox.unsaved || inbox.overflow,
         overflow: inbox.overflow,
+        pending_pin: inbox.pending_pin().map(str::to_owned),
         ..Nav::default()
     };
     let mut cards = Vec::new();
@@ -507,6 +510,11 @@ pub fn items(rows: &[AgentRow], inbox: &Inbox) -> Vec<ListItem> {
         card.title = row.map_or_else(|| record.title.clone(), |r| r.title.clone());
         card.at = record.at;
         card.message = record.text.clone();
+        if inbox.unrecorded(record).is_some() {
+            card.record_only = true;
+            card.direct = false;
+            card.background = "Sent to Codex · Record to save your answer".into();
+        }
         if record.dismissed() {
             card.context.clear();
         } else if let Some(note) = &record.outcome {
@@ -590,6 +598,7 @@ fn from_row(row: Option<&AgentRow>) -> Card {
         at: update.map_or(0, |u| u.at),
         update: update.map(|u| u.id),
         direct: row.is_some_and(|r| r.source.can_reply),
+        record_only: false,
         suggested: false,
         background: String::new(),
         background_lines: Vec::new(),
@@ -960,7 +969,7 @@ pub fn memory_items(inbox: &Inbox, project: Option<&Project>) -> Vec<ListItem> {
         items.push(ListItem::Header("Open a Git project to manage its memory"));
         return items;
     };
-    let off = memory.disabled.contains(p);
+    let off = memory.disabled_for(p);
     let mut local = from_row(None);
     local.title = if off {
         "Off"

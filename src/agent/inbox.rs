@@ -49,7 +49,6 @@ impl Summary {
         let mut decisions = Vec::new();
         let mut list = false;
         let mut list_indent = None;
-        let mut labelled = false;
         let mut fence = false;
         // Require a deliberate label. Ordinary question marks (and examples
         // in code blocks) must never populate the decision log.
@@ -91,7 +90,6 @@ impl Summary {
                 && (key.eq_ignore_ascii_case("decision")
                     || key.eq_ignore_ascii_case("open decision"))
             {
-                labelled = true;
                 text.trim_start_matches(['*', ' '])
             } else if list && bullet.is_some() {
                 label
@@ -123,7 +121,6 @@ impl Summary {
         // within the same preview budget even after a very long explanation.
         let (text, suggestion) = if decisions.is_empty()
             && !fence
-            && !labelled
             && let Some((before, request, followup)) = super::suggestions::closing_request(message)
         {
             let question = plain(request, 400);
@@ -468,14 +465,47 @@ enum Store {
 pub struct Inbox {
     log: Log,
     store: Store,
+    revision: u64,
+    #[cfg(unix)]
+    watch: Option<Watch>,
     seen: HashMap<PaneId, ObservedTurn>,
     origins: HashMap<PaneId, (u64, Project)>,
     pending: VecDeque<Observation>,
+    pins: Vec<Pin>,
     retry: super::persistence::SaveTimer,
     pub unsaved: bool,
     pub overflow: bool,
     pub memory_error: Option<&'static str>,
     pub deliveries: HashMap<u64, Delivery>,
+}
+
+struct Pin {
+    session: String,
+    title: String,
+    text: String,
+    project: Option<Project>,
+    source: Option<(PaneId, u64)>,
+}
+
+// Plain profiles can have several windows owned by separate processes.
+// Atomic writes replace the inode. Only reload on a real change, and
+// sample before the initial read so a concurrent write cannot be missed.
+#[cfg(unix)]
+struct Watch {
+    next: Instant,
+    stamps: [Option<(u64, u64, i64, i64)>; 2],
+}
+
+#[cfg(unix)]
+impl Watch {
+    fn sample(dir: &Path, now: Instant) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let stamps = ["inbox.json", "project-memory.json"].map(|name| {
+            let m = dir.join(name).symlink_metadata().ok()?;
+            Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+        });
+        Self { next: now + std::time::Duration::from_secs(3), stamps }
+    }
 }
 
 /// Shared by windows for one turn. No dismissal data goes into the log.
@@ -513,8 +543,10 @@ impl Inbox {
     pub fn open(home: &Path) -> Self {
         #[cfg(unix)]
         if let Ok(dir) = super::storage::support_dir(home) {
+            let watch = Some(Watch::sample(&dir, Instant::now()));
             let log = read(&dir);
             return Self {
+                watch,
                 store: Store::Legacy(dir),
                 unsaved: log.is_err(),
                 log: log.unwrap_or_default(),
@@ -541,6 +573,23 @@ impl Inbox {
         &self.log.entries
     }
 
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn pending_pin(&self) -> Option<&str> {
+        self.pins.first().map(|p| p.title.as_str())
+    }
+
+    pub(crate) fn unrecorded(&self, record: &Record) -> Option<&str> {
+        if record.outcome.is_some() { return None; }
+        self.deliveries.values().find_map(|d| {
+            let (id, version, text) = d.answer.as_ref()?;
+            (d.recording_failed() && d.session == record.session && *id == record.id
+                && *version == record.version).then_some(text.as_str())
+        })
+    }
+
     pub fn memory(&self) -> Option<&Memory> {
         if matches!(self.store, Store::Memory | Store::Unavailable) {
             return None;
@@ -559,29 +608,62 @@ impl Inbox {
     }
 
     pub(crate) fn memory_answer(&self, project: &Project, query: Option<&str>) -> Option<super::memory::Answer> {
+        self.try_memory_answer(project, query).ok().flatten()
+    }
+
+    pub(crate) fn try_memory_answer(&self, project: &Project, query: Option<&str>) -> io::Result<Option<super::memory::Answer>> {
         match &self.store {
             #[cfg(unix)]
             Store::Legacy(dir) => {
-                let _guard = lock(dir).ok()?;
-                read_memory(dir).ok()?.answer(project, query)
+                let _guard = lock(dir)?;
+                Ok(read_memory(dir)?.answer(project, query))
             }
             #[cfg(unix)]
-            Store::Encrypted(_) => self.log.memory.answer(project, query),
-            _ => None,
+            Store::Encrypted(_) => Ok(self.log.memory.answer(project, query)),
+            _ => Ok(None),
         }
     }
 
     pub fn refresh(&mut self) {
         #[cfg(unix)]
         if let Store::Legacy(dir) = &self.store {
-            match lock(dir).and_then(|_guard| read(dir)) {
-                Ok(log) => {
+            match lock(dir).and_then(|_guard| Ok((read(dir)?, Watch::sample(dir, Instant::now())))) {
+                Ok((log, watch)) => {
+                    self.watch = Some(watch);
+                    self.revision += 1;
                     self.log = log;
                     self.memory_error = None;
                 }
                 Err(_) => {
                     self.memory_error = Some("Could not refresh memory. Reopen Needs You to retry.")
                 }
+            }
+        }
+    }
+
+    pub(crate) fn refresh_deadline(&self) -> Option<Instant> {
+        #[cfg(unix)]
+        if let Some(watch) = &self.watch { return Some(watch.next); }
+        None
+    }
+
+    #[cfg(unix)]
+    fn poll_changes(&mut self, now: Instant) {
+        let (Store::Legacy(dir), Some(old)) = (&self.store, &mut self.watch) else { return };
+        if now < old.next { return; }
+        let current = Watch::sample(dir, now);
+        old.next = current.next;
+        if current.stamps == old.stamps { return; }
+        // If the writer still holds its lock, keep the old stamps and retry.
+        if let Ok(_guard) = lock(dir) {
+            match read(dir) {
+                Ok(log) => {
+                    self.log = log;
+                    self.memory_error = None;
+                    self.revision += 1;
+                    *old = current;
+                }
+                Err(_) => self.memory_error = Some("Could not refresh memory. Check the saved files."),
             }
         }
     }
@@ -648,6 +730,7 @@ impl Inbox {
             Ok(())
         };
         let result = save();
+        self.revision += 1;
         self.memory_error = result.as_ref().err().copied();
         result
     }
@@ -677,13 +760,18 @@ impl Inbox {
                 _ => {}
             }
         }
+        self.revision += 1;
+        #[cfg(unix)]
+        if let Store::Legacy(dir) = &self.store {
+            self.watch = Some(Watch::sample(dir, Instant::now()));
+        }
         self.log = next;
         Ok(changed)
     }
 
     fn change(&mut self, edit: Option<Change>, apply: impl FnOnce(&mut Log) -> bool) -> bool {
         let result = self.commit(edit, apply);
-        self.unsaved = result.is_err() || !self.pending.is_empty();
+        self.unsaved = result.is_err() || !self.pending.is_empty() || !self.pins.is_empty();
         result.unwrap_or(false)
     }
 
@@ -700,6 +788,7 @@ impl Inbox {
             && turn.id == update
         {
             turn.dismissed = true;
+            self.revision += 1;
         }
     }
 
@@ -724,12 +813,16 @@ impl Inbox {
                 .filter(|(t, _)| *t == turn)
                 .map(|(_, p)| p.clone())
         });
-        if self.change(None, |log| {
-            log.add(Kind::Decision, session, title, text, project);
-            true
-        }) && let Some((pane, update)) = source {
-            self.dismiss_suggestion(pane, update);
+        if self.pins.iter().any(|p| p.session == session && p.project == project && p.text == text) {
+            return;
         }
+        if self.pins.len() >= 128 {
+            self.overflow = true;
+            return;
+        }
+        self.pins.push(Pin { session: session.into(), title: plain(title, 160),
+            text: text.into(), project, source });
+        self.flush(true);
     }
 
     pub fn observe(&mut self, row: &AgentRow) {
@@ -771,11 +864,15 @@ impl Inbox {
 
     pub fn flush(&mut self, force: bool) {
         let now = Instant::now();
-        if self.pending.is_empty() || (!force && !self.retry.due(now)) {
+        if (self.pending.is_empty() && self.pins.is_empty()) || (!force && !self.retry.due(now)) {
             return;
         }
         let batch = std::mem::take(&mut self.pending);
+        let pins = std::mem::take(&mut self.pins);
         if self.change(None, |log| {
+            for pin in &pins {
+                log.add(Kind::Decision, &pin.session, &pin.title, &pin.text, pin.project.clone());
+            }
             for Observation {
                 project,
                 session,
@@ -795,6 +892,11 @@ impl Inbox {
             }
             true
         }) {
+            for pin in pins {
+                if let Some((pane, update)) = pin.source {
+                    self.dismiss_suggestion(pane, update);
+                }
+            }
             for item in batch {
                 if item.update.failure && let Some(turn) = self.seen.get_mut(&item.pane)
                     && turn.id == item.update.id {
@@ -804,14 +906,21 @@ impl Inbox {
             self.retry = Default::default();
         } else {
             self.pending = batch;
+            self.pins = pins;
             self.retry.failed(now);
         }
     }
 
     pub fn sync(&mut self, rows: &[AgentRow]) {
+        #[cfg(unix)]
+        self.poll_changes(Instant::now());
         self.flush(false);
+        let len = self.deliveries.len();
         self.deliveries
-            .retain(|_, d| d.since.elapsed() < std::time::Duration::from_secs(120));
+            .retain(|_, d| d.since.elapsed() < std::time::Duration::from_secs(120)
+                || (d.recording_failed() && d.answer.as_ref().is_some_and(|(id,v,_)|
+                    self.log.entries.iter().any(|r| r.id == *id && r.version == *v && r.outcome.is_none()))));
+        if len != self.deliveries.len() { self.revision += 1; }
         if self.seen.len() > rows.len() + 16 {
             self.origins
                 .retain(|p, _| rows.iter().any(|r| r.pane == *p));
@@ -830,6 +939,7 @@ impl Inbox {
             return;
         }
         d.result = Some(accepted);
+        self.revision += 1;
         if accepted
             && let Some((id, version, text)) = d.answer.take()
             && !self.edit(id, version, Change::Close, &text)
@@ -963,6 +1073,33 @@ pub(super) fn lock(dir: &Path) -> io::Result<InboxLock> {
     }
     file.try_lock()?;
     Ok(InboxLock(file))
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn a_locked_pin_is_retried_once_and_other_instances_follow_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut a = Inbox::open(home.path());
+    let mut b = Inbox::open(home.path());
+    let dir = super::storage::support_dir(home.path()).unwrap();
+    let guard = lock(&dir).unwrap();
+    for _ in 0..2 {
+        a.pin("codex-test", "Review", "Ready?");
+    }
+    assert_eq!(a.pending_pin(), Some("Review"));
+    assert!(a.unsaved && a.deadline().is_some());
+    assert_eq!(a.pins.len(), 1);
+    drop(guard);
+    a.flush(true);
+    assert!(!a.unsaved && a.pending_pin().is_none());
+    b.poll_changes(b.refresh_deadline().unwrap());
+    assert_eq!(b.attention(), 1);
+    let revision = b.revision();
+    b.poll_changes(b.refresh_deadline().unwrap());
+    assert_eq!(b.revision(), revision);
+    assert!(a.edit(1, 1, Change::Close, "Yes"));
+    b.poll_changes(b.refresh_deadline().unwrap());
+    assert_eq!(b.attention(), 0);
 }
 
 #[cfg(all(unix, test))]

@@ -207,7 +207,7 @@ mod tests {
                 WindowSnap { tabs: vec![tab(Some("codex"), "/u/api", None)], active: 0, frame: None },
             ],
         };
-        let second = Snapshot { windows: vec![WindowSnap { tabs: vec![tab(Some("claude"), "/u/konohi", None)], active: 0, frame: None }] };
+        let second = Snapshot { windows: vec![WindowSnap { tabs: vec![tab(Some("claude"), "/u/atlas", None)], active: 0, frame: None }] };
         vec![HistoryEntry { saved_at: now - 600, snapshot: first }, HistoryEntry { saved_at: now - 2 * 86_400, snapshot: second }]
     }
 
