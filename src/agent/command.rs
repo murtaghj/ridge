@@ -58,7 +58,8 @@ pub const NAME_MAX: usize = 60;
 pub fn decode_name(message: &str) -> Option<(crate::pane::PaneId, Option<String>)> {
     let (pane, json) = message.split_once('\n')?;
     let report: serde_json::Value = serde_json::from_str(json).ok()?;
-    let name = report.get(NAME_KEY)?.as_str().and_then(name_of);
+    let text = report.get(NAME_KEY)?.as_str()?;
+    let name = if text.trim().is_empty() { None } else { Some(name_of(text)?) };
     Some((crate::pane::PaneId(pane.trim().parse().ok()?), name))
 }
 
@@ -68,6 +69,13 @@ const NAME_KEY: &str = "ridge_name";
 pub fn name_of(text: &str) -> Option<String> {
     let name: String = text.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(NAME_MAX).collect();
     displayable(&name).then_some(name)
+}
+
+fn check_name(text: &str) -> Result<(), String> {
+    if !text.trim().is_empty() && name_of(text).is_none() {
+        return Err("ridge: the tab name contains hidden characters".into());
+    }
+    Ok(())
 }
 
 /// The tab asked for in a received `message`, and the pane that asked.
@@ -118,7 +126,9 @@ pub(crate) fn displayable(text: &str) -> bool {
 pub fn message(args: &[String], cwd: &std::path::Path) -> Result<Message, String> {
     if let [tab, name, words @ ..] = args
         && tab == "tab" && name == "name" {
-            return Ok(Message::Tell(serde_json::json!({ NAME_KEY: words.join(" ") }).to_string()));
+            let title = words.join(" ");
+            check_name(&title)?;
+            return Ok(Message::Tell(serde_json::json!({ NAME_KEY: title }).to_string()));
         }
     if let [tab, new, rest @ ..] = args
         && tab == "tab" && new == "new" {
@@ -133,6 +143,7 @@ pub fn message(args: &[String], cwd: &std::path::Path) -> Result<Message, String
                         rest
                     },
                     [flag, to, rest @ ..] if flag == "--name" => {
+                        check_name(to)?;
                         name = Some(to.clone());
                         rest
                     },
@@ -240,6 +251,12 @@ mod tests {
         assert_eq!(name_of("dev\u{202e}prod"), None);
         assert_eq!(name_of("de\u{200b}v"), None);
         assert!(name_of("שלום").is_some());
+        for title in ["dev\u{202e}prod", "de\u{200b}v"] {
+            assert!(run(&["tab", "name", title]).is_err());
+            assert!(run(&["tab", "new", "--name", title]).is_err());
+            let bad = serde_json::json!({ NAME_KEY: title });
+            assert!(decode_name(&format!("7\n{bad}")).is_none());
+        }
         assert!(run(&["tab", "new", "--", "echo", "שלום"]).is_err());
         // A new tab can come with its name.
         let made = tab(&["tab", "new", "--name", "Dev server", "--team", "--", "npm", "run", "dev"]);

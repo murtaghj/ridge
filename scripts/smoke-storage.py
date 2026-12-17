@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,14 @@ def check(home):
     db = root / "encrypted/ridge.db"
     create = ["storage", "create", "--import"]
     prompts = [(b"New Ridge passphrase: ", PASS), (b"Confirm passphrase: ", PASS)]
+    # Older builds listened in TMPDIR and did not hold the storage lock.
+    legacy_path = home / f"ridge-{os.getpid()}.sock"
+    with socket.socket(socket.AF_UNIX) as old:
+        old.bind(str(legacy_path))
+        old.listen()
+        command(home, create, prompts, success=False)
+        assert not db.exists() and source.read_bytes() == original
+    legacy_path.unlink()
     command(home, create, prompts, kill_during_import=True)
     assert not db.exists() and source.read_bytes() == original
     command(home, create, prompts)
@@ -94,7 +103,7 @@ def check(home):
     for path in home.rglob("*"):
         if path.is_file() and path != source:
             assert CANARY not in path.read_bytes() and PASS not in path.read_bytes()
-    print("PASS  interrupted import, retry, terminal echo, no TTY, wrong key, verified backup")
+    print("PASS  older Ridge detected, interrupted import, retry, terminal echo, no TTY, wrong key, verified backup")
 
 
 if __name__ == "__main__":

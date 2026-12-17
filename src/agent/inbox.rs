@@ -822,6 +822,9 @@ impl Inbox {
         }
         self.pins.push(Pin { session: session.into(), title: plain(title, 160),
             text: text.into(), project, source });
+        // The panel may already be showing a generic save failure. Publish
+        // the pin title even when the next commit cannot acquire the lock.
+        self.revision += 1;
         self.flush(true);
     }
 
@@ -1083,9 +1086,12 @@ fn a_locked_pin_is_retried_once_and_other_instances_follow_changes() {
     let mut b = Inbox::open(home.path());
     let dir = super::storage::support_dir(home.path()).unwrap();
     let guard = lock(&dir).unwrap();
+    a.unsaved = true;
+    let before = a.revision();
     for _ in 0..2 {
         a.pin("codex-test", "Review", "Ready?");
     }
+    assert_ne!(before, a.revision());
     assert_eq!(a.pending_pin(), Some("Review"));
     assert!(a.unsaved && a.deadline().is_some());
     assert_eq!(a.pins.len(), 1);

@@ -123,13 +123,20 @@ fi
 // A hook installed by their startup files takes precedence. No user path
 // is interpolated into shell source.
 const BASH_PROMPT: &str = r#"if [[ -n ${RIDGE_LAUNCH_DIR-} ]]; then
-    if [[ ${RIDGE_CODEX-} != 0 ]]; then
-        if [[ -x "$RIDGE_LAUNCH_DIR/codex" && "$RIDGE_LAUNCH_DIR/codex" -ef "$RIDGE_BIN" ]]; then
-            case "$PATH" in
-                "$RIDGE_LAUNCH_DIR":*) ;;
-                *) export PATH="$RIDGE_LAUNCH_DIR:$PATH" ;;
-            esac
-        else
+    if [[ ${RIDGE_CODEX-} != 0 && -x "$RIDGE_LAUNCH_DIR/codex" && "$RIDGE_LAUNCH_DIR/codex" -ef "$RIDGE_BIN" ]]; then
+        case "$PATH" in
+            "$RIDGE_LAUNCH_DIR":*) ;;
+            *) export PATH="$RIDGE_LAUNCH_DIR:$PATH" ;;
+        esac
+    else
+        # A startup file may have moved the inherited entry into the middle.
+        while [[ ":$PATH:" == *":$RIDGE_LAUNCH_DIR:"* ]]; do
+            PATH=":$PATH:"
+            PATH=${PATH/":$RIDGE_LAUNCH_DIR:"/:}
+            PATH=${PATH#:}
+            PATH=${PATH%:}
+        done
+        if [[ ${RIDGE_CODEX-} != 0 ]]; then
             printf '%s\n' 'Ridge skipped a changed Codex launcher. Use ridge codex.' >&2
         fi
     fi
@@ -343,6 +350,26 @@ mod tests {
         symlink(other.path(), home.path().join(".local")).unwrap();
         assert!(launcher_files(home.path()).is_none());
         assert_eq!(other.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn bash_drops_a_replaced_launcher_from_the_inherited_path() {
+        if !Path::new("/bin/bash").exists() { return; }
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = launcher_files(temp.path()).unwrap();
+        let link = dir.path().join("codex");
+        fs::remove_file(&link).unwrap();
+        symlink("/bin/bash", link).unwrap();
+        let path = dir.path().to_str().unwrap();
+        let result = Command::new("/bin/bash")
+            .env_clear().env("RIDGE_LAUNCH_DIR", path)
+            .env("RIDGE_BIN", env::current_exe().unwrap())
+            .env("PATH", format!("{path}:/usr/bin:{path}:/bin:{path}"))
+            .args(["--noprofile", "--norc", "-c", &format!("{BASH_PROMPT}\nprintf '%s' \"$PATH\"")])
+            .output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"/usr/bin:/bin");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("skipped"));
     }
 
     #[test]
