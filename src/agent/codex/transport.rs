@@ -113,7 +113,7 @@ pub(super) fn check_compatibility(exe: &Path) -> Result<(), String> {
                     .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
         })
         .ok_or("unrecognized Codex CLI version")?;
-    if !matches!(number, "0.176.0" | "0.177.3") {
+    if !matches!(number, "0.176.0" | "0.177.3" | "0.178.0") {
         return Err(format!(
             "Codex CLI {number} has not been verified with this Ridge build"
         ));

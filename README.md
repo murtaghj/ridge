@@ -468,7 +468,7 @@ even after Bash, Fish or a shell plugin changes PATH.
 
 The integration uses a private Unix socket and the installed CLI's local
 app server. Ridge enables the relay for verified Codex CLI builds
-0.176.0 and 0.177.3. It checks Unix socket support and validates the
+0.176.0, 0.177.3 and 0.178.0. It checks Unix socket support and validates the
 server’s initialization reply before opening a conversation. A different
 version or an incompatible startup reply produces a warning and opens
 standalone Codex. Your original arguments are preserved.

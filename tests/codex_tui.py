@@ -166,6 +166,9 @@ trust_level = "trusted"
                 if b"\x1b[6n" in block:
                     os.write(master, b"\x1b[1;1R")
                 output.extend(block)
+                if b"Needs You integration is off." in output:
+                    reason = next(line for line in output.splitlines() if b"Needs You integration is off." in line)
+                    raise AssertionError(reason.decode(errors="replace"))
             if (mode == "native" and not native_answer and b"submit answer" in output
                     and (root / "native-question").exists()):
                 time.sleep(0.25)
