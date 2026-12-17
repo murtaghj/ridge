@@ -12,6 +12,7 @@ pub enum CloseScope {
     Tab(PaneId),
     /// A program requested a new shell, optionally with a command.
     RequestedTab { from: PaneId, run: bool },
+    ShareTeam(PaneId),
     Window,
     /// Quitting Ridge (Cmd+Q, the Dock, logging out).
     App,
@@ -39,6 +40,25 @@ pub enum CloseScope {
 pub struct ConfirmCard {
     pub scope: CloseScope,
     pub programs: Vec<String>,
+}
+
+impl CloseScope {
+    pub fn needs_full_review(self) -> bool {
+        matches!(self, Self::RequestedTab { .. } | Self::ShareTeam(_))
+    }
+}
+
+pub fn share_card(lead: PaneId, count: usize) -> ConfirmCard {
+    ConfirmCard {
+        scope: CloseScope::ShareTeam(lead),
+        programs: vec![
+            format!("Programs in these {count} tabs can see each other’s"),
+            "agent, role and activity. Tab names, messages,".into(),
+            "commands and paths stay private.".into(),
+            "Sharing ends when the team or session changes.".into(),
+            "Stop sharing from the lead tab’s menu.".into(),
+        ],
+    }
 }
 
 pub struct CardLayout {
@@ -132,6 +152,7 @@ pub fn card_text(card: &ConfirmCard) -> (String, String) {
         CloseScope::Tab(_) => "Close this tab?",
         CloseScope::Window => "Close this window?",
         CloseScope::App => "Quit Ridge?",
+        CloseScope::ShareTeam(_) => return ("Share status within this team?".into(), card.programs.join("\n")),
         CloseScope::RequestedTab { .. } | CloseScope::Team(_) | CloseScope::ClaudeAddon | CloseScope::AddonInstalled | CloseScope::AddonFailed | CloseScope::RestoreSessions | CloseScope::History | CloseScope::SessionNotice { .. } => "",
     };
     let body = match card.programs.as_slice() {
@@ -181,7 +202,7 @@ pub const CARD_SETTLE: std::time::Duration = std::time::Duration::from_millis(35
 pub fn card_response(scope: CloseScope, input: CardInput) -> CardResponse {
     use CardInput::*;
     match scope {
-        CloseScope::RequestedTab { .. } => match input {
+        CloseScope::RequestedTab { .. } | CloseScope::ShareTeam(_) => match input {
             ConfirmButton => CardResponse::Confirm,
             Escape | CancelButton | ClickOutside => CardResponse::Cancel,
             Enter => CardResponse::Ignore,
@@ -238,6 +259,7 @@ pub fn confirm_label(scope: CloseScope) -> &'static str {
     match scope {
         CloseScope::RequestedTab { run: true, .. } => "Run",
         CloseScope::RequestedTab { run: false, .. } => "Open",
+        CloseScope::ShareTeam(_) => "Share",
         CloseScope::App => "Quit",
         CloseScope::ClaudeAddon => "Install",
         CloseScope::SessionNotice { history: true } => "Earlier runs",
@@ -282,7 +304,8 @@ fn sized_layout(window: LogicalSize<f32>, width: f32, height: f32) -> CardLayout
 pub fn command_view(card: &ConfirmCard, window: LogicalSize<f32>, cache: &crate::render::glyphs::GlyphCache, scale: f32) -> Option<(ConfirmCard, CardLayout)> {
     use crate::render::ui_text::{grapheme_widths, line_height};
     type C = CardMetrics;
-    let width = (window.width - 24.0).min(800.0);
+    let max_width = if matches!(card.scope, CloseScope::ShareTeam(_)) { 392.0 } else { 800.0 };
+    let width = (window.width - 24.0).min(max_width);
     if width < C::WIDTH { return None; }
     let limit = (width - 2.0 * C::PAD - 6.0) * scale;
     let px = C::BODY_PX * scale;
@@ -311,6 +334,25 @@ pub fn command_view(card: &ConfirmCard, window: LogicalSize<f32>, cache: &crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_click_can_share_a_fully_visible_team_card() {
+        let card = share_card(PaneId(4), 32);
+        assert!(card.scope.needs_full_review());
+        assert_eq!(confirm_label(card.scope), "Share");
+        assert_eq!(card_response(card.scope, CardInput::Enter), CardResponse::Ignore);
+        for input in [CardInput::Escape, CardInput::ClickOutside, CardInput::CancelButton] {
+            assert_eq!(card_response(card.scope, input), CardResponse::Cancel);
+        }
+        assert_eq!(card_response(card.scope, CardInput::ConfirmButton), CardResponse::Confirm);
+        let cache = crate::render::glyphs::GlyphCache::new(13.0, 2.0);
+        let view = |w, h| command_view(&card, LogicalSize::new(w, h), &cache, 2.0);
+        let (wrapped, layout) = view(960.0, 600.0).unwrap();
+        assert_eq!(wrapped.programs, card.programs);
+        assert!(layout.card.w < 400.0);
+        assert!(view(960.0, 150.0).is_none());
+        assert!(view(280.0, 600.0).is_none());
+    }
 
     #[test]
     fn a_shell_command_needs_a_click_and_must_fit_without_truncation() {

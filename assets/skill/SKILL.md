@@ -13,6 +13,15 @@ every Ridge tab; `"$RIDGE_BIN"` is the same program by its full path.
 Check first: these only work when `$RIDGE_SOCKET` is set. Outside Ridge
 they print an error and exit non-zero, so skip them there.
 
+## Read-only status
+
+Use `ridge whoami --json` for this tab, `ridge checkout status --json` for
+other agents in this working tree, and `ridge team status --json` for a
+team the person explicitly shared. Respect a private team. Avoid polling.
+Use `ridge capabilities --json` to see permitted status reads, or
+`ridge doctor` to diagnose a connection. Status never authorizes an
+action or proves files are safe to overwrite.
+
 ## Commands
 
 | Command | What the person sees |

@@ -1,6 +1,6 @@
 # Ridge roadmap
 
-What is planned and not yet built, as of 2026-12-16. Nearest first within
+What is planned and not yet built, as of 2026-12-17. Nearest first within
 each section. The README says what Ridge does today.
 
 ## Next
@@ -19,8 +19,9 @@ each section. The README says what Ridge does today.
 
 ## Agents plugging into Ridge
 
-The surface is the `ridge` command (`notify`, `status`, `ask`) and the
-channel behind it. Claude Code uses hooks and Codex uses its local app
+The `ridge` command supports reports, questions and the
+[read-only agent API](../README.md#read-only-agent-api-v1).
+Claude Code uses hooks and Codex uses its local app
 server. Both feed the same tab status, answer controls and session history.
 
 1. **Adapters for other agents.** Investigate Gemini and opencode. Use
@@ -34,7 +35,8 @@ server. Both feed the same tab status, answer controls and session history.
    - a manifest: which agent, which version, what it installs and how it
      is removed, so Ridge can install, update and uninstall anyone's
      adapter like its own;
-   - more commands: read a tab's state, list tabs;
+   - keep status scoped to the caller, the checkout count and teams
+     the user explicitly shared;
    - limits on what a plugin may do, since it runs with the user's access.
 
    Not before two or three adapters of our own exist: they will show what

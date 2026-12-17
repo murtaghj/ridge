@@ -179,6 +179,7 @@ fn main() {
     if with_card {
         // `RIDGE_SNAPSHOT_CARD=installed|failed` shows the add-on notices.
         let confirm = match std::env::var("RIDGE_SNAPSHOT_CARD").as_deref() {
+            Ok("share") => ridge::chrome::confirm::share_card(ridge::pane::PaneId(1), n),
             Ok("recovery") => ConfirmCard {
                 scope: CloseScope::SessionNotice { history: true },
                 programs: vec!["Couldn’t read the last session".into(), "Ridge saved a recovery folder in\n~/.config/ridge with the original files.".into()],
@@ -190,7 +191,13 @@ fn main() {
             },
             _ => ConfirmCard { scope: CloseScope::Window, programs: vec!["claude".into(), "codex".into()] },
         };
-        let layout = card_layout(winit::dpi::LogicalSize::new(width, height));
+        let size = winit::dpi::LogicalSize::new(width, height);
+        let (confirm, layout) = if confirm.scope.needs_full_review() {
+            ridge::chrome::confirm::command_view(&confirm, size, &cache, SCALE)
+                .expect("use a wider viewport for the full request")
+        } else {
+            (confirm, card_layout(size))
+        };
         draw_card(&confirm, &layout, SCALE, &mut cache, &mut card);
     }
 

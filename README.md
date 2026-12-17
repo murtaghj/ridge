@@ -360,9 +360,10 @@ lets you retire entries even while memory is off or after moving a repo.
   includes only the current `decision` or `lesson`, provider and timestamp.
   The response is limited to 2 KiB. An empty list means there are no
   matches or access is unavailable.
-- Update the Claude Code add-on to version 9 for guidance on looking up
-  lessons before a retry. Both integrations suggest searching with two
-  or three subject words. The agent decides whether to make a lookup.
+- Update the Claude Code add-on to version 10 for guidance on checking
+  status and looking up lessons before a retry. Both integrations suggest
+  searching with two or three subject words. The agent decides whether
+  to make a lookup.
   Integrated Codex can call `ridge_decisions` directly in conversations
   started with memory enabled. Start a new conversation if the tool is
   missing. Codex can remember the tool definition on resume. Standalone
@@ -475,8 +476,8 @@ standalone Codex. Your original arguments are preserved.
 It leaves your existing shell startup files and Codex configuration alone.
 The relay keeps its temporary socket and skill in Ridge’s private
 directory. The Codex app server and its child commands no longer inherit
-the tab’s Ridge socket. Codex can still use its read-only project lookup,
-send decisions and ask for approvals through the relay. The temporary
+the tab’s Ridge socket. Codex can still check [tab and checkout status](#read-only-agent-api-v1),
+look up project memory, send decisions and ask for approvals through the relay. The temporary
 skill explains that workflow. Set `RIDGE_CODEX_SKILL=0` to skip the skill.
 
 Use `RIDGE_CODEX=0 codex` for the standalone CLI. Noninteractive commands,
@@ -591,6 +592,53 @@ prints the option picked (or what you typed under "Other…"). It exits
 non-zero if there was no answer. Outside Ridge every command prints an
 error and exits non-zero. A "working" status with no output for two
 minutes goes quiet by itself.
+
+### Read-only agent API v1
+
+Before starting an edit, an agent can check whether another Ridge agent
+is in the same Git working tree. The count is a hint. It cannot tell you
+which files another agent is editing or give permission to overwrite them.
+
+| Run inside a Ridge tab | What you get |
+|---|---|
+| `ridge whoami` | Your own tab ID, team role, recognised agent and activity |
+| `ridge checkout status` | Whether this is a Git checkout and the number of other recognised agents in it, including idle ones across windows of this running app |
+| `ridge capabilities` | Which of these reads are currently available |
+| `ridge team status` | When shared, a numbered list with roles, agent types and activity. Your row is marked. |
+| `ridge doctor` | Connection, Claude add-on, Codex launcher order, current Codex connection and the builds Ridge has verified. It never launches a provider. |
+
+**Team status starts private.** Right-click the lead tab, choose
+**Share team status…** and click **Share**. Programs in those tabs can
+then read each other's status. The lead's menu has **Stop sharing team
+status**. Sharing covers at most 32 tabs and ends on a membership change,
+a detected change of foreground process or agent session, or a restart.
+Reopening the team keeps its layout and starts private again.
+
+Add `--json` at the end of any command for scripts. For example, running
+`ridge checkout status --json` in a checkout with one other agent gives
+
+```json
+{"version":1,"operation":"checkout_status","in_checkout":true,"other_agents":1}
+```
+
+The `state` field can be `shell`, `working`, `idle`, `needs_input` or
+`failed`. An idle turn can still have background work running.
+The `role` field is `solo`, `lead` or `member`.
+
+A private team returns `{"version":1,"operation":"error","error":"team_private"}`.
+The CLI exits 0 on success, 1 when denied or unavailable, and 2 for invalid
+arguments. Outside Ridge, `doctor` still reports local setup and exits 1.
+Integrated Codex has one read-only `ridge_status` tool for these queries
+in new conversations. Its `doctor` query reports only the live Codex link.
+Claude Code uses the CLI. Use a fresh tab if a tool is missing after an update.
+
+Ridge checks the calling executable and its relationship to the tab's
+foreground process. These queries take no target ID or path and allow
+eight reads per tab per second. They never return another tab's ID, title,
+prompt, output, command, file paths or conversation ID. They cannot send
+keys, grant access or answer prompts. Agent permission flags cannot enable
+sharing. These limits apply to the Ridge API. Programs running under the
+same OS account may still have access to shared files and other resources.
 
 ### Teams
 

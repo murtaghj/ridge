@@ -20,6 +20,8 @@ use std::sync::OnceLock;
 
 static BIN: OnceLock<PathBuf> = OnceLock::new();
 
+pub(crate) const VERIFIED_VERSIONS: &[&str] = &["0.176.0", "0.177.3", "0.178.0"];
+
 /// Only prepend a launcher to shells started by this running Ridge.
 pub fn launcher_dir() -> Option<tempfile::TempDir> {
     if disabled() {

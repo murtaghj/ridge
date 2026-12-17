@@ -3,7 +3,8 @@
 
 Build first with cargo build --release --locked. Opens temporary windows.
 Use --load to add the 5/10/25/50-pane checks. No keyboard, clipboard,
-accessibility, network or live assistant access is needed.
+accessibility, network or live assistant access is needed by default.
+Use --claude to add the installed Claude CLI with a loopback model.
 """
 
 import argparse
@@ -31,6 +32,9 @@ serve_requests() {
         mv "$file" "$file.running" || continue
         args=("${(@f)$(<"$file.running")}")
         (
+            if [[ -f "$HOME/spoof-$RIDGE_PANE" ]]; then
+                export RIDGE_PANE="$(<"$HOME/spoof-$RIDGE_PANE")"
+            fi
             "$RIDGE_BIN" "${args[@]}" < "$file.input" > "$file.out" 2> "$file.err"
             print $? > "$file.done"
         ) &
@@ -50,8 +54,10 @@ while true; do
         if [[ "$RIDGE_PANE" == 3 ]]; then cd "$HOME/other" || exit 1; fi
         exec -a "$role" /bin/zsh -fc '
             zmodload zsh/zselect || exit 1
+            source "$HOME/requests"
             print "Isolated agent"
             while true; do
+                serve_requests
                 if [[ "$RIDGE_PANE" == 2 && -f "$HOME/move" ]]; then
                     cd "$HOME/.." || exit 1
                     print "Moved out of the checkout"
@@ -95,11 +101,11 @@ def scratch_socket(home, pid):
 
 
 @contextlib.contextmanager
-def instance(exe, home, *flags):
+def instance(exe, home, *flags, stand_in=STAND_IN):
     home.mkdir(exist_ok=True)
     (home / "requests").write_text(REQUESTS)
     shell = home / "stand-in"
-    shell.write_text(STAND_IN)
+    shell.write_text(stand_in)
     shell.chmod(0o700)
     env = dict(HOME=str(home), SHELL=str(shell), TMPDIR=str(home) + "/",
                PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", RUST_LOG="ridge=info,ridge::git=debug")
@@ -127,6 +133,9 @@ def instance(exe, home, *flags):
                 temp.rename(prefix)
 
                 class Client:
+                    def output(self):
+                        return Path(prefix + ".out").read_text()
+
                     def poll(self):
                         done = Path(prefix + ".done")
                         return int(done.read_text()) if done.exists() and done.stat().st_size else None
@@ -277,6 +286,48 @@ def silent_named_tab(exe, home):
     print("PASS  Needs You shows the name of a silent background tab", flush=True)
 
 
+def status_read(cli, pane, *args, expected=0):
+    child = cli(pane, *args, "--json", wait=False)
+    code = child.wait(timeout=5)
+    text = child.output()
+    assert code == expected, (args, code, text)
+    value = json.loads(text)
+    assert value["version"] == 1
+    return value
+
+
+def claude_status(exe, home):
+    """Exercise Bash under the real Claude process without a provider account."""
+    from claude_fixture import status_model
+    claude = shutil.which("claude")
+    if not claude:
+        raise RuntimeError("--claude requires Claude Code on PATH")
+    home.mkdir()
+    (home / "claude").symlink_to(Path(claude).absolute())
+    (home / "ridge").symlink_to(exe)
+    # Stay on the PTY. Redirecting all streams detaches the foreground process.
+    with status_model() as (port, results):
+        shell = r"""#!/bin/zsh -f
+if [[ "$RIDGE_PANE" == 2 ]]; then
+    print -r -- "$RIDGE_SOCKET" > "$HOME/ready-$RIDGE_PANE"
+    export SHELL=/bin/zsh PATH="$HOME:$PATH" CLAUDE_CONFIG_DIR="$HOME/.claude"
+    export ANTHROPIC_BASE_URL=http://127.0.0.1:FIXTURE_PORT ANTHROPIC_API_KEY=fixture-only
+    export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
+    exec "$HOME/claude" --bare --print --no-session-persistence --model claude-sonnet-4-6 \
+        --tools Bash --allowedTools "Bash(ridge whoami --json)" "Bash(ridge team status --json)" \
+        -- "Check my identity and whether team status is private."
+fi
+""".replace("FIXTURE_PORT", str(port)) + STAND_IN
+        with instance(exe, home, "--allow-shell-tabs-here", stand_in=shell) as (p, _, _, cli):
+            cli(1, "tab", "new", "--team", "--name", "Isolated Claude")
+            wait_for(p, lambda: len(results) >= 2, seconds=30)
+            who, denied = (json.loads(text.splitlines()[-1]) for text in results)
+            assert who["agent"] == "claude" and who["role"] == "member", who
+            assert who["state"] in ("idle", "working"), who
+            assert denied == dict(operation="error", version=1, error="team_private"), denied
+    print("PASS  Claude Code reads its own tab and is refused private team status", flush=True)
+
+
 def team_session(exe, home):
     """A member opening a tab adds it to the original lead's saved team."""
     path = home / ".config/ridge/sessions.json"
@@ -290,6 +341,17 @@ def team_session(exe, home):
         group, = window["teams"]["groups"]
         assert group == {"lead": 0, "members": [1, 2], "folded": False}
         assert {window["tabs"][i]["name"] for i in group["members"]} == {"Review", "Tests"}
+        assert status_read(cli, 1, "whoami")["role"] == "lead"
+        assert status_read(cli, 3, "whoami")["role"] == "member"
+        assert not status_read(cli, 2, "capabilities")["team_status"]
+        assert status_read(cli, 2, "team", "status", expected=1)["error"] == "team_private"
+        assert status_read(cli, 2, "team", "status", "1", expected=2)["error"] == "invalid_request"
+        assert status_read(cli, 2, "doctor")["connected"]
+        assert not status_read(cli, 2, "checkout", "status")["in_checkout"]
+        (home / "spoof-1").write_text("3")
+        assert status_read(cli, 1, "whoami", expected=1)["error"] == "rejected"
+        (home / "spoof-1").unlink()
+        assert status_read(cli, 1, "whoami")["pane"] == 1
     # Simulate a clean exit so the next launch archives the previous run.
     (path.parent / "running").unlink(missing_ok=True)
     with instance(exe, home) as (p, _, _, _):
@@ -325,8 +387,14 @@ def shared_checkout(exe, home):
             return sorted(t.get("agent") or "" for t in tabs) == ["claude", "claude", "codex"]
         wait_for(p, detected)
         wait_for(p, lambda: "shared checkout agents: 2" in log.read_text())
+        for pane, agent, other in [(1, "claude", 1), (2, "codex", 1), (3, "claude", 0)]:
+            assert status_read(cli, pane, "whoami")["agent"] == agent
+            check = status_read(cli, pane, "checkout", "status")
+            assert check == dict(operation="checkout_status", version=1, in_checkout=True, other_agents=other)
+            assert status_read(cli, pane, "team", "status", expected=1)["error"] == "no_team"
         (home / "move").touch()
         wait_for(p, lambda: "shared checkout agents: 0" in log.read_text())
+        assert status_read(cli, 1, "checkout", "status")["other_agents"] == 0
         assert "shared checkout agents: 3" not in log.read_text()
     print("PASS  Shared checkout excludes linked worktrees and clears after Codex moves away", flush=True)
 
@@ -468,6 +536,7 @@ def load(exe, home, seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--load", action="store_true")
+    parser.add_argument("--claude", action="store_true")
     parser.add_argument("--seconds", type=int, default=5, choices=range(1, 61), metavar="1-60")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
@@ -501,6 +570,8 @@ def main():
         silent_named_tab(exe, root / "silent-named-tab")
         team_session(exe, root / "team")
         shared_checkout(exe, root / "shared")
+        if args.claude:
+            claude_status(exe, root / "claude")
         if args.load:
             load(exe, root / "load", args.seconds)
 

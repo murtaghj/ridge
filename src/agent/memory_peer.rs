@@ -88,6 +88,14 @@ pub(crate) fn pid(_: &UnixStream) -> Option<i32> {
 }
 
 impl Peer {
+    pub(crate) fn process_key(pid: i32) -> Option<(i32, (u64, u64))> {
+        Some((pid, identity(pid)?.1))
+    }
+
+    pub(crate) fn is_leader(&self, pid: i32) -> bool {
+        self.pid == pid && self.is_ridge()
+    }
+
     pub(crate) fn from_stream(stream: &UnixStream) -> Option<Self> {
         let pid = pid(stream)?;
         Some(Self {

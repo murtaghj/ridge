@@ -2,6 +2,7 @@
 //! asked for.
 
 pub mod answers;
+pub mod awareness;
 pub mod board;
 #[cfg(unix)]
 pub mod budget;

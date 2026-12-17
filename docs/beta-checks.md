@@ -33,6 +33,29 @@ checks and leaves no background watcher.
 3. To inspect the panel without live agents, run the renderer with
    `RIDGE_SNAPSHOT_INBOX=shared target/release/examples/strip_snapshot /tmp/ridge-shared.png 1100 3 - agents`.
 
+## Check status permissions
+
+1. Create a team using `ridge tab new --team --name Review`. In each
+   tab, run `ridge whoami --json`, `ridge capabilities --json` and
+   `ridge team status --json`. Expect one lead, one member, team status
+   disabled and a `team_private` error. An unrelated tab gets `no_team`.
+2. Right-click the lead and choose **Share team status…**. Enter must
+   do nothing. Escape must dismiss it. Open it again and click **Share**.
+   Both tabs should see two roles and only their own row marked `you`.
+   Check that the title Review and other tab IDs never appear.
+3. Choose **Stop sharing team status** on the lead and repeat the reads.
+   Repeat after sharing and adding another member, replacing an agent,
+   switching conversations and reopening the team. Check for a fresh
+   refusal each time. No CLI flags can turn sharing on.
+4. Inspect the confirmation without granting access by running
+   `RIDGE_SNAPSHOT_TEAM=open RIDGE_SNAPSHOT_CARD=share target/release/examples/strip_snapshot /tmp/ridge-share.png 820 4 - card`.
+
+With Claude Code on PATH, `python3 scripts/smoke-macos.py --claude`
+adds a real CLI test to the macOS checks. It starts Claude with `--bare`,
+a temporary home, a dummy key and a loopback model that requests only
+`ridge whoami --json` and `ridge team status --json`. It checks the
+first read of a quiet agent and the denial of private team status.
+
 ## Check the Needs You badge
 
 1. In a disposable home, run `ridge status failed "staging timed out"`
@@ -107,7 +130,8 @@ credential storage and a loopback model. Ridge answers a question and
 denies a command and file change through the same key handling as the
 Needs You list. A second question is answered in the native Codex UI.
 Each run checks session identity, token reporting and the temporary skill.
-The last run resumes the first conversation in the same directory.
+The suite exercises a checkout lookup through the status tool and a
+private team refusal after resume, as well as memory on, off and resumed.
 
 Use a separate sandbox account for any live subscription checks. The
 local model test cannot verify a provider's account limits. The regular

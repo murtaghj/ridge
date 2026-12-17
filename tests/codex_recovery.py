@@ -49,7 +49,7 @@ elif sys.argv[1] == '--remote':
                 send(b'{"id":1,"method":"thread/start","params":{}}')
     time.sleep(12)
 elif sys.argv[1] == 'app-server':
-    assert not {'RIDGE_SOCKET', 'RIDGE_PANE', 'RIDGE_MEMORY_V1', 'RIDGE_BIN'} & os.environ.keys()
+    assert not {'RIDGE_SOCKET', 'RIDGE_PANE', 'RIDGE_MEMORY_V1', 'RIDGE_AWARENESS_V1', 'RIDGE_BIN'} & os.environ.keys()
     print('private diagnostic', file=sys.stderr)
     if mode in ('active', 'protocol'):
         assert 'initialize' in sys.stdin.readline()
@@ -78,7 +78,7 @@ for mode in (*preflight, 'early-exit', 'protocol', 'handshake', 'crash', 'active
             listener.bind(path)
             listener.listen()
         env = dict(HOME=tmp, PATH=tmp + ':/usr/bin:/bin', RIDGE_PANE='1', RIDGE_SOCKET=path,
-                   RIDGE_MEMORY_V1=path, RIDGE_BIN=sys.argv[1], MODE=mode)
+                   RIDGE_MEMORY_V1=path, RIDGE_AWARENESS_V1=path, RIDGE_BIN=sys.argv[1], MODE=mode)
         master, slave = pty.openpty()
         try:
             original = termios.tcgetattr(slave)

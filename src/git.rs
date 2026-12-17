@@ -67,6 +67,10 @@ pub struct Checkouts {
 }
 
 impl Checkouts {
+    pub(crate) fn others_in(&self, pane: PaneId, root: &Path) -> usize {
+        self.agents.iter().filter(|(id, path)| *id != pane && path.as_ref() == root).count()
+    }
+
     /// Run on board sync across all windows. No filesystem work here.
     /// Reuse the previous result on the common path (only output changed).
     pub fn refresh<'a>(&mut self, agents: impl Iterator<Item = (PaneId, &'a Arc<Path>)> + Clone) -> bool {

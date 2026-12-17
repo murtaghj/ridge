@@ -3,6 +3,9 @@
 
 use std::io::Read;
 
+#[cfg(unix)]
+mod awareness;
+
 // Only exact GUI launch arguments can grant this. Never take it from
 // a pane's environment, a tab request or a platform launch flag's value.
 pub fn allow_shell_tabs_here(args: &[String]) -> bool {
@@ -31,6 +34,8 @@ pub fn run(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
         #[cfg(unix)]
         Some("codex") => Some(crate::agent::codex::launch(&args[1..])),
+        #[cfg(unix)]
+        Some("whoami" | "team" | "checkout" | "capabilities" | "doctor") => Some(awareness::run(args)),
         #[cfg(unix)]
         Some("decisions") => Some(decisions(&args[1..])),
         #[cfg(unix)]

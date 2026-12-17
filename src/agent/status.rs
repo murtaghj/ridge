@@ -176,6 +176,9 @@ pub struct PaneStatus {
     turn_active: bool,
     /// The agent's id for its conversation, from its hooks.
     session: Option<String>,
+    /// Never restore an old sharing grant, even if the same conversation
+    /// is reopened in the same process between status reads.
+    session_generation: u64,
     /// Also available on a first question or status line, before a turn.
     claude_context: super::hooks::HookContext,
     session_cwd: Option<String>,
@@ -248,6 +251,7 @@ impl PaneStatus {
             self.last_output = None;
         }
         if self.agent != agent {
+            self.session_generation += 1;
             self.codex_link = (agent.as_deref() == Some("codex"))
                 .then(|| CodexLink::Checking(Instant::now() + Duration::from_secs(3)));
         }
@@ -290,7 +294,7 @@ impl PaneStatus {
         self.on_hook(now, HookSignal::Ended);
         self.on_hook(now, HookSignal::Working);
         self.turn_active = false;
-        self.session = Some(id);
+        self.set_session(id);
         self.codex_link = Some(CodexLink::Connected);
         self.session_cwd = cwd.filter(|s| std::path::Path::new(s).is_absolute());
     }
@@ -419,8 +423,8 @@ impl PaneStatus {
             }
         let started = self.on_hook(now, signal);
         // (`Ended` has just cleared it.)
-        if let (true, Some(id)) = (self.hooked, session) {
-            self.session = Some(id.to_string());
+        if let (true, Some(id)) = (self.hooked, session) && self.session() != Some(id) {
+            self.set_session(id.to_string());
         }
         started
     }
@@ -512,6 +516,7 @@ impl PaneStatus {
                 started
             },
             HookSignal::Ended => {
+                self.session_generation += 1;
                 self.latest = None;
                 if self.codex_connected() {
                     self.codex_link = Some(CodexLink::Standalone);
@@ -536,6 +541,9 @@ impl PaneStatus {
     pub fn observe_claude(&mut self, context: &super::hooks::HookContext) {
         if self.agent() != Some("claude") || context.id.is_none() { return; }
         if self.session.is_some() && self.session != context.id { return; }
+        if self.session.is_none() && self.claude_context.id != context.id {
+            self.session_generation += 1;
+        }
         if self.claude_context.id != context.id || context.permission_mode.is_some() {
             self.claude_context = context.clone();
         }
@@ -550,7 +558,14 @@ impl PaneStatus {
 
     /// The agent's hooks named the conversation they report for.
     pub fn set_session(&mut self, id: String) {
+        if self.restore_session().0 != Some(id.as_str()) {
+            self.session_generation += 1;
+        }
         self.session = Some(id);
+    }
+
+    pub(crate) fn session_generation(&self) -> u64 {
+        self.session_generation
     }
 
     /// The agent's id for its conversation, if its hooks have said.
@@ -1416,6 +1431,19 @@ mod tests {
         s.set_agent(None);
         s.set_agent(Some("claude".into()));
         assert_eq!(s.restore_session(), (None, None));
+    }
+
+    #[test]
+    fn reopening_the_same_conversation_cannot_reuse_a_share() {
+        let mut s = PaneStatus::default();
+        s.set_agent(Some("claude".to_string()));
+        s.set_session("same".into());
+        let shared = s.session_generation();
+        s.on_hook_from(Instant::now(), Some("same"), HookSignal::Working);
+        assert_eq!(s.session_generation(), shared);
+        s.on_hook(Instant::now(), HookSignal::Ended);
+        s.set_session("same".into());
+        assert_ne!(s.session_generation(), shared);
     }
 
     #[test]

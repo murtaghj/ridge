@@ -181,7 +181,7 @@ impl TermWindow {
         let mut drawn_command = None;
         if let Some(confirm) = &self.confirm {
             let size = self.window.inner_size().to_logical(self.scale as f64);
-            if matches!(confirm.scope, CloseScope::RequestedTab { .. }) {
+            if confirm.scope.needs_full_review() {
                 if let Some((wrapped, layout)) = crate::chrome::confirm::command_view(confirm, size, &self.cache, self.scale) {
                     draw_card(&wrapped, &layout, self.scale, &mut self.cache, &mut card);
                     drawn_command = Some(layout);

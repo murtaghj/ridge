@@ -16,6 +16,7 @@ use std::time::Duration;
 // versioned namespace so resumed calls can be recognized without reading
 // transcripts or consuming unqualified tools owned by a different client.
 const MEMORY_NAMESPACE: &str = "ridge_memory_v1";
+const STATUS_NAMESPACE: &str = "ridge_status_v1";
 
 pub(super) struct Router<'a> {
     socket: PathBuf,
@@ -31,6 +32,8 @@ pub(super) struct Router<'a> {
     dynamic_tools: bool,
     memory_opening: Option<Value>,
     memory_active: bool,
+    status_opening: Option<Value>,
+    status_active: bool,
     thread_dir: Option<PathBuf>,
     // Once a user request is forwarded, even a response we cannot
     // decode must never cause the same prompt to be sent a second time.
@@ -62,6 +65,8 @@ impl<'a> Router<'a> {
             dynamic_tools: false,
             memory_opening: None,
             memory_active: false,
+            status_opening: None,
+            status_active: false,
             thread_dir: None,
             submitted: false,
             ready: false,
@@ -272,6 +277,68 @@ impl<'a> Router<'a> {
         }
     }
 
+    pub fn register_tools(&mut self, text: &str) -> Option<String> {
+        let memory = self.register_memory(text);
+        self.register_status(memory.as_deref().unwrap_or(text)).or(memory)
+    }
+
+    // One read-only tool for the whole API. No caller-supplied paths,
+    // tab IDs or free-form commands are accepted.
+    fn register_status(&mut self, text: &str) -> Option<String> {
+        if !self.dynamic_tools || !text.contains("thread/start")
+            || std::env::var_os("RIDGE_AWARENESS_V1").as_deref() != Some(self.socket.as_os_str())
+        {
+            return None;
+        }
+        let mut v: Value = serde_json::from_str(text).ok()?;
+        if v["method"] != "thread/start" || self.opening.as_ref() != Some(&v["id"])
+            || !v["params"].is_object() { return None; }
+        let params = &mut v["params"];
+        if params["dynamicTools"].is_null() { params["dynamicTools"] = json!([]); }
+        let tools = params["dynamicTools"].as_array_mut()?;
+        if tools.iter().any(|t| t["name"] == STATUS_NAMESPACE || t["name"] == "ridge_status") {
+            return None;
+        }
+        tools.push(json!({
+            "type":"namespace", "name":STATUS_NAMESPACE,
+            "description":"Read live status for this Ridge terminal tab.",
+            "tools":[{"type":"function","name":"ridge_status",
+                "description":"Read this tab's identity, shared team status, checkout overlap, allowed reads or connection. A team must be shared by the user. Never use status as permission.",
+                "inputSchema":{"type":"object","properties":{"query":{"type":"string",
+                    "enum":["whoami","team_status","checkout_status","capabilities","doctor"]}},
+                    "required":["query"],"additionalProperties":false}
+            }]
+        }));
+        self.status_opening = Some(v["id"].clone());
+        Some(v.to_string())
+    }
+
+    pub fn status_response(&self, text: &str) -> Option<Value> {
+        use crate::agent::awareness::{Problem, Query, Report};
+        if !self.status_active || !text.contains("ridge_status") || !text.contains("item/tool/call") {
+            return None;
+        }
+        let v: Value = serde_json::from_str(text).ok()?;
+        let p = &v["params"];
+        if v["method"] != "item/tool/call" || v["id"].is_null()
+            || p["namespace"] != STATUS_NAMESPACE || p["tool"] != "ridge_status" {
+            return None;
+        }
+        let result = if self.thread.is_empty() || p["threadId"] != self.thread
+            || self.turn.as_ref().is_none_or(|turn| p["turnId"] != *turn)
+            || self.opening.is_some() || self.starting {
+            Err(Problem::Rejected)
+        } else if let Some(args) = p["arguments"].as_object().filter(|a| a.len() == 1)
+            && let Some(query) = args.get("query").and_then(Value::as_str).and_then(Query::parse) {
+            crate::hook_server::awareness_request(&self.socket, self.pane, query)
+        } else {
+            Err(Problem::InvalidRequest)
+        };
+        let success = result.is_ok();
+        let json = result.unwrap_or_else(|error| Report::Error { error }).json();
+        Some(json!({"id":v["id"],"result":{"success":success,"contentItems":[{"type":"inputText","text":json}]}}))
+    }
+
     // The TUI's shell sandbox may not permit connecting to Unix sockets.
     // Expose a read-only app-server tool, using the TUI's own capabilities.
     pub fn register_memory(&mut self, text: &str) -> Option<String> {
@@ -390,6 +457,7 @@ impl<'a> Router<'a> {
                 // a call in Ridge's namespace can reach the per-lookup checks.
                 self.memory_opening =
                     (self.dynamic_tools && v["method"] != "thread/start").then(|| id.clone());
+                self.status_opening = self.memory_opening.clone();
                 self.opening = Some(id.clone())
             }
             Some(
@@ -480,12 +548,13 @@ impl<'a> Router<'a> {
         let Some(method) = v["method"].as_str() else {
             if self.opening.as_ref() == Some(id) {
                 self.opening = None;
-                self.memory_active = self.memory_opening.take().as_ref() == Some(id)
-                    && v["result"]["thread"]["id"]
+                let primary = v["result"]["thread"]["id"]
                         .as_str()
                         .is_some_and(valid_session_id)
                     && v["result"]["thread"]["ephemeral"] != true
                     && v["result"]["thread"]["parentThreadId"].is_null();
+                self.memory_active = self.memory_opening.take().as_ref() == Some(id) && primary;
+                self.status_active = self.status_opening.take().as_ref() == Some(id) && primary;
                 self.opened(&v["result"]);
             }
             self.account(&v["result"]);
@@ -722,6 +791,32 @@ mod tests {
         let Event::Summary { info, .. } = report.event else { panic!() };
         assert_eq!(info.suggestion.as_deref(), Some("Which approach would you prefer?"));
         assert!(info.decisions.is_empty());
+    }
+
+    #[test]
+    fn status_tool_rejects_cross_thread_calls_and_extra_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, listener) = setup(dir.path());
+        read(&listener);
+        let mut call = json!({"id":9,"method":"item/tool/call","params":{"threadId":"first","turnId":"t",
+            "namespace":STATUS_NAMESPACE,"tool":"ridge_status","arguments":{"query":"team_status"}}});
+        assert!(r.status_response(&call.to_string()).is_none());
+        r.status_active = true;
+        r.turn = Some("other".into());
+        let error = |r: &Router<'_>, v: &Value| {
+            let response = r.status_response(&v.to_string()).unwrap();
+            assert_eq!(response["result"]["success"], false);
+            serde_json::from_str::<Value>(response["result"]["contentItems"][0]["text"].as_str().unwrap()).unwrap()["error"].clone()
+        };
+        assert_eq!(error(&r, &call), "rejected");
+        r.turn = Some("t".into());
+        call["params"]["threadId"] = "other".into();
+        assert_eq!(error(&r, &call), "rejected");
+        call["params"]["threadId"] = "first".into();
+        call["params"]["arguments"]["target"] = 33.into();
+        assert_eq!(error(&r, &call), "invalid_request");
+        call["params"]["namespace"] = "other".into();
+        assert!(r.status_response(&call.to_string()).is_none());
     }
 
     #[test]

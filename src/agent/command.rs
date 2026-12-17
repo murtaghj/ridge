@@ -12,6 +12,13 @@ pub enum Message {
 }
 
 pub const USAGE: &str = "usage:
+  ridge whoami [--json]               show this tab's identity, role and state
+  ridge team status [--json]          show explicitly shared teammate states
+  ridge checkout status [--json]      count other agents in this working tree
+  ridge capabilities [--json]         list currently permitted status reads
+  ridge doctor [--json]               check the connection and agent setup
+  ridge claude install | uninstall | status
+                                      manage the Claude Code add-on
   ridge storage create [--import]     enable encrypted storage, optionally copying existing data
   ridge storage backup <new-file>     verify and copy a closed encrypted profile
   ridge --unlock                      open the existing encrypted profile from a terminal

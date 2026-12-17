@@ -14,6 +14,10 @@ pub enum Act {
     /// Fold the team this tab leads, or unfold it.
     Fold(PaneId),
     Leave(PaneId),
+    #[cfg(unix)]
+    ShareStatus(PaneId),
+    #[cfg(unix)]
+    StopSharing(PaneId),
     CloseTab(PaneId),
 }
 
@@ -104,6 +108,15 @@ pub fn tab_lines(tab: PaneId, lead: Option<PaneId>, leads: Option<bool>) -> Vec<
 
 fn pick(label: &str, act: Act) -> Line {
     Line::Pick { label: label.to_string(), hint: String::new(), dot: None, act }
+}
+
+#[cfg(unix)]
+pub fn status_line(lead: PaneId, sharing: bool) -> Line {
+    if sharing {
+        pick("Stop sharing team status", Act::StopSharing(lead))
+    } else {
+        pick("Share team status…", Act::ShareStatus(lead))
+    }
 }
 
 pub fn layout(window: LogicalSize<f32>, popup: &Popup) -> PopupLayout {

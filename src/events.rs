@@ -86,6 +86,8 @@ pub enum PaneEvent {
     #[cfg(unix)]
     Decisions(crate::agent::memory_peer::Peer, Option<String>, Reply),
     #[cfg(unix)]
+    Awareness(crate::agent::memory_peer::Peer, crate::agent::awareness::Query, Reply),
+    #[cfg(unix)]
     Codex(Box<crate::agent::codex::Report>, Option<Reply>),
     /// The agent's hooks said which tool it is about to use.
     HookTool(String),

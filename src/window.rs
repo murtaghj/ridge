@@ -2,6 +2,8 @@
 //! [`crate::app::App`] owns the windows and routes events to them.
 
 mod needs_you;
+#[cfg(unix)]
+mod awareness;
 mod pointer;
 mod sessions;
 mod viewport;
@@ -353,6 +355,8 @@ pub struct TermWindow {
     names: HashMap<PaneId, String>,
     /// Which tabs were opened to work with which.
     teams: crate::agent::teams::Teams,
+    #[cfg(unix)]
+    sharing: crate::agent::awareness::Sharing,
     /// The earlier-runs table, while it is open.
     history: Option<HistoryMenu>,
     tab_search: Option<TabSearch>,
@@ -499,6 +503,8 @@ impl TermWindow {
             find: None,
             find_stale: false,
             teams: Default::default(),
+            #[cfg(unix)]
+            sharing: Default::default(),
             names,
             list_wheel: 0.0,
             grants: Default::default(),
@@ -1037,6 +1043,14 @@ impl TermWindow {
         let Some(id) = self.tabs.get(i).map(Pane::id) else { return };
         let leads = (!self.teams.members(id).is_empty()).then(|| self.teams.is_folded(id));
         let lines = tab_lines(id, self.teams.lead_of(id), leads);
+        #[cfg(unix)]
+        let lines = {
+            let mut lines = lines;
+            if leads.is_some() {
+                lines.insert(1, crate::chrome::popup::status_line(id, self.sharing_enabled(id)));
+            }
+            lines
+        };
         self.popup = Some(Popup { kind: Kind::Context, lines, x: self.pointer().0, hovered: None });
         self.window.request_redraw();
     }
@@ -1055,7 +1069,15 @@ impl TermWindow {
                     self.toggle_fold(i, app);
                 }
             },
-            Act::Leave(id) => self.teams.leave(id),
+            #[cfg(unix)]
+            Act::ShareStatus(lead) => self.offer_sharing(lead),
+            #[cfg(unix)]
+            Act::StopSharing(lead) => self.sharing.revoke(lead),
+            Act::Leave(id) => {
+                #[cfg(unix)]
+                self.stop_team_sharing(id);
+                self.teams.leave(id);
+            },
             Act::CloseTab(id) => {
                 if let Some(i) = at(id, &self.tabs) {
                     return self.request_close_tab(i, app);
@@ -1388,7 +1410,7 @@ impl TermWindow {
                 },
                 WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                     let fallback = card_layout(self.window.inner_size().to_logical(self.scale as f64));
-                    let command = self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::RequestedTab { .. }));
+                    let command = self.confirm.as_ref().is_some_and(|c| c.scope.needs_full_review());
                     let layout = if command { self.command_shown.as_ref().map_or(&fallback, |(_, l)| l) } else { &fallback };
                     let (lx, ly) = self.pointer();
                     let input = if command && self.command_shown.is_none() && layout.close.contains(lx, ly) {
@@ -1538,6 +1560,8 @@ impl TermWindow {
             pane.status_mut().observe_claude(context);
         }
         match event {
+            #[cfg(unix)]
+            PaneEvent::Awareness(peer, query, reply) => self.answer_status(id, peer, query, reply, app),
             #[cfg(unix)]
             PaneEvent::Decisions(peer, term, reply) => {
                 let project = || {
@@ -2040,6 +2064,8 @@ impl TermWindow {
                 let ids: Vec<PaneId> = self.tabs.iter().map(Pane::id).collect();
                 let at = if tab.team { self.teams.place(&ids, id) } else { ids.len() };
                 if tab.team {
+                    #[cfg(unix)]
+                    self.stop_team_sharing(id);
                     self.teams.join(pane.id(), id);
                 }
                 if let Some(name) = tab.name {
@@ -2074,7 +2100,7 @@ impl TermWindow {
     /// Act on `input` to the card that is up.
     fn answer_card(&mut self, input: CardInput, app: &AppCtx) -> WindowOutcome {
         let Some(scope) = self.confirm.as_ref().map(|c| c.scope) else { return WindowOutcome::Nothing };
-        if matches!(scope, CloseScope::RequestedTab { .. }) && input == CardInput::ConfirmButton
+        if scope.needs_full_review() && input == CardInput::ConfirmButton
             && self.command_shown.as_ref().is_none_or(|(t, _)| t.elapsed() < crate::chrome::needs_you::ANSWER_SETTLE) {
             return WindowOutcome::Nothing;
         }
@@ -2098,6 +2124,11 @@ impl TermWindow {
         let card = self.confirm.take();
         self.window.request_redraw();
         match card {
+            #[cfg(unix)]
+            Some(ConfirmCard { scope: CloseScope::ShareTeam(_), .. }) => {
+                self.sharing.cancel();
+                WindowOutcome::Nothing
+            }
             Some(ConfirmCard { scope: CloseScope::RequestedTab { .. }, .. }) => {
                 self.requested_tabs.pop_front();
                 WindowOutcome::Nothing
@@ -2119,6 +2150,11 @@ impl TermWindow {
         let Some(card) = self.confirm.take() else { return WindowOutcome::Nothing };
         self.window.request_redraw();
         match card.scope {
+            CloseScope::ShareTeam(_lead) => {
+                #[cfg(unix)]
+                self.confirm_sharing(_lead);
+                WindowOutcome::Nothing
+            }
             CloseScope::RequestedTab { from: id, .. } => {
                 if let Some((source, tab)) = self.requested_tabs.pop_front() && source == id {
                     self.open_requested_tab(id, tab, app);
@@ -2193,6 +2229,8 @@ impl TermWindow {
         self.titles.remove(&id);
         self.last_poll.remove(&id);
         self.title_due.remove(&id);
+        #[cfg(unix)]
+        self.stop_team_sharing(id);
         self.teams.forget(id);
         self.names.remove(&id);
         self.grants.forget(id);

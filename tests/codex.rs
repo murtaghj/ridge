@@ -150,7 +150,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
     let mut grants = Grants::default();
     let mut status = PaneStatus::default();
     let mut seen = Vec::new();
-    for mode in ["question", "command", "file", "native", "resume", "reply", "memory", "memory_resume", "memory_off"] {
+    for mode in ["question", "command", "file", "native", "resume", "reply", "status", "status_resume", "memory", "memory_resume", "memory_off"] {
         let mut cmd = Command::new("python3");
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -163,7 +163,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
             .arg(mode);
         if mode == "resume" {
             cmd.arg(&seen[0]);
-        } else if matches!(mode, "memory_resume" | "memory_off") {
+        } else if matches!(mode, "memory_resume" | "memory_off" | "status_resume") {
             cmd.arg(seen.last().unwrap());
         }
         let mut python = cmd.spawn().unwrap();
@@ -182,6 +182,19 @@ fn actual_codex_terminal_and_needs_you_menu() {
                 }
                 continue;
             };
+            if let UserEvent::Pane { id, event: PaneEvent::Awareness(_, query, reply) } = event {
+                use ridge::agent::awareness::{Query, Report, Problem};
+                assert_eq!(id, PaneId(9));
+                assert!(opened && !answered);
+                let report = match (mode, query) {
+                    ("status", Query::CheckoutStatus) => Report::CheckoutStatus { in_checkout: true, other_agents: 1 },
+                    ("status_resume", Query::TeamStatus) => Report::Error { error: Problem::TeamPrivate },
+                    _ => panic!("unexpected API request"),
+                };
+                assert!(reply.send(&report.json()));
+                answered = true;
+                continue;
+            }
             if let UserEvent::Pane { id, event: PaneEvent::Decisions(_, term, reply) } = event {
                 assert_eq!(id, PaneId(9));
                 assert!(matches!(mode, "memory" | "memory_resume" | "memory_off"));
@@ -241,7 +254,7 @@ fn actual_codex_terminal_and_needs_you_menu() {
                 assert_eq!(status.session_cwd(), root.join("work").to_str());
                 if mode == "resume" {
                     assert_eq!(thread, seen[0]);
-                } else if matches!(mode, "memory_resume" | "memory_off") {
+                } else if matches!(mode, "memory_resume" | "memory_off" | "status_resume") {
                     assert_eq!(&thread, seen.last().unwrap());
                 } else {
                     assert!(!seen.contains(&thread));

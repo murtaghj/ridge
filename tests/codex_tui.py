@@ -25,6 +25,7 @@ work = root / "work"
 codex = root / "home" / ".codex"
 tools = []
 memory_test = mode in ("memory", "memory_resume", "memory_off")
+status_test = mode in ("status", "status_resume")
 answers = []
 skills = []
 
@@ -53,7 +54,12 @@ class LocalModel(BaseHTTPRequestHandler):
             skills.append("/ridge/SKILL.md" in json.dumps(data))
         if main and not tools and mode not in ("resume", "reply"):
             tools.append(mode)
-            if memory_test:
+            if status_test:
+                namespace = next(t for t in data["tools"] if "ridge_status_v1" in t.get("name", ""))
+                assert [t["name"] for t in namespace["tools"]] == ["ridge_status"]
+                args = dict(query="checkout_status" if mode == "status" else "team_status")
+                call = dict(name="ridge_status", namespace=namespace["name"])
+            elif memory_test:
                 namespace = next((t for t in data["tools"] if "ridge_memory_v1" in t.get("name", "")), None)
                 assert namespace and any(t["name"] == "ridge_decisions" for t in namespace["tools"]), [t.get("name") for t in data["tools"]]
                 args = dict(query="migrations")
@@ -126,7 +132,8 @@ trust_level = "trusted"
         launcher.symlink_to(ridge)
     env = dict(TERM="xterm-256color", LANG="en_US.UTF-8", HOME=str(codex.parent),
                CODEX_HOME=str(codex), PATH=str(launcher.parent) + ":" + os.environ["PATH"],
-               RIDGE_SOCKET=str(socket), RIDGE_MEMORY_V1=str(socket), RIDGE_PANE="9", RIDGE_BIN=str(ridge),
+               RIDGE_SOCKET=str(socket), RIDGE_MEMORY_V1=str(socket), RIDGE_AWARENESS_V1=str(socket),
+               RIDGE_PANE="9", RIDGE_BIN=str(ridge),
                TMPDIR=str(root) + "/", SHELL="/bin/zsh" if sys.platform == "darwin" else "/bin/bash", USER="qa")
     if mode == "reply":
         env["RIDGE_CODEX_REPLIES"] = "1"
@@ -134,7 +141,7 @@ trust_level = "trusted"
     args = program + ["--no-alt-screen", "-c", "model_context_window=15000"]
     args.extend(["resume", *resume] if resume else
                 ["-s", "read-only", "-a", "on-request", "local-test"])
-    if memory_test and resume:
+    if (memory_test or status_test) and resume:
         args.append("local-test-" + mode)
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 125, 0, 0))
@@ -204,6 +211,8 @@ trust_level = "trusted"
             assert any(skills), "Ridge skill missing from the local model's instructions"
         if mode in ("question", "native"):
             assert json.loads(answers[-1])["answers"]["target"]["answers"] == ["Staging"]
+        if status_test:
+            assert ("other_agents" if mode == "status" else "team_private") in str(answers), answers
         if memory_test:
             expected = [] if mode == "memory_off" else [{"decision": "Use sqlx for migrations"}]
             assert json.loads(answers[-1]) == expected, answers[-1]

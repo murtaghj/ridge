@@ -113,7 +113,7 @@ pub(super) fn check_compatibility(exe: &Path) -> Result<(), String> {
                     .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
         })
         .ok_or("unrecognized Codex CLI version")?;
-    if !matches!(number, "0.176.0" | "0.177.3" | "0.178.0") {
+    if !super::VERIFIED_VERSIONS.contains(&number) {
         return Err(format!(
             "Codex CLI {number} has not been verified with this Ridge build"
         ));
@@ -195,6 +195,7 @@ pub(super) fn run(
             // subprocesses must not inherit the pane's socket credentials.
             .env_remove("RIDGE_SOCKET")
             .env_remove("RIDGE_MEMORY_V1")
+            .env_remove("RIDGE_AWARENESS_V1")
             .env_remove("RIDGE_PANE")
             .env_remove("RIDGE_BIN")
             .env("RIDGE_CODEX_ACTIVE", "1")
@@ -362,7 +363,7 @@ fn relay(
                     Ok(Message::Text(text)) => {
                         startup.client(&text)?;
                         if router.client(&text) {
-                            let registered = router.register_memory(&text);
+                            let registered = router.register_tools(&text);
                             send(input, registered.as_deref().unwrap_or(&text))?;
                             if skill.is_some()
                                 && serde_json::from_str::<Value>(&text)
@@ -411,7 +412,7 @@ fn relay(
                                 router.ready();
                             }
                         }
-                        if let Some(response) = router.memory_response(text) {
+                        if let Some(response) = router.status_response(text).or_else(|| router.memory_response(text)) {
                             send(input, &response.to_string())?;
                         } else {
                             router.server(text);

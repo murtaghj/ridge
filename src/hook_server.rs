@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::agent::hooks;
+use crate::agent::awareness::{self, Problem, Query, Report};
 use crate::agent::memory_peer::Peer;
 use crate::events::{EventProxy, PaneEvent};
 use crate::pane::PaneId;
@@ -107,6 +108,7 @@ impl HookServer {
         // Only this user's programs may report.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         std::thread::Builder::new().name("hook server".into()).spawn(move || {
+            let mut budget = awareness::ReadBudget::default();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let peer = Peer::from_stream(&stream);
@@ -127,6 +129,20 @@ impl HookServer {
                     let _ = stream.write_all(&[REFUSED]);
                     continue;
                 };
+                if let Some(key) = body.strip_prefix(awareness::PREFIX) {
+                    // Only the Ridge CLI or relay in this pane's foreground tree.
+                    // No client can name a different team, project or session.
+                    if !relay(&peer) {
+                        let _ = stream.write_all(&[REFUSED]);
+                    } else if !budget.allow(pane, std::time::Instant::now()) {
+                        let _ = stream.write_all(Report::Error { error: Problem::RateLimited }.json().as_bytes());
+                    } else if let Some(query) = Query::parse(key) {
+                        proxy.send_to(pane, PaneEvent::Awareness(peer, query, crate::events::Reply::new(stream)));
+                    } else {
+                        let _ = stream.write_all(Report::Error { error: Problem::InvalidRequest }.json().as_bytes());
+                    }
+                    continue;
+                }
                 if let Some(body) = body.strip_prefix("memory-v1 ") {
                     if let Ok(query) = serde_json::from_str::<DecisionQuery>(body)
                         && query.ridge_decisions.as_ref().is_none_or(|q| q.len() <= crate::agent::memory::MAX_QUERY)
@@ -262,6 +278,18 @@ pub(crate) fn memory_request(socket: &Path, pane: &str, term: Option<&str>) -> O
     retry_memory(|wait| ask_script(socket, pane, &msg, wait).ok().flatten())
 }
 
+pub(crate) fn awareness_request(socket: &Path, pane: &str, query: Query) -> Result<Report, Problem> {
+    if std::env::var_os("RIDGE_AWARENESS_V1").as_deref() != Some(socket.as_os_str())
+        || pane.parse::<u64>().is_err() {
+        return Err(Problem::Unavailable);
+    }
+    let body = format!("{}{}", awareness::PREFIX, query.key());
+    let reply = ask_script(socket, pane, &body, IO_TIMEOUT).map_err(|e| {
+        if e.kind() == io::ErrorKind::PermissionDenied { Problem::Rejected } else { Problem::Unavailable }
+    })?.ok_or(Problem::Unavailable)?;
+    Report::decode(&reply, query)
+}
+
 // Retry only a read-only lookup and only on explicit contention. Waiting in
 // the client keeps the GUI and the shared socket listener responsive. Each
 // attempt rechecks the sender, current project and sharing policy.
@@ -366,6 +394,7 @@ pub fn pane_env(socket: &Path, pane: PaneId) -> Vec<(String, String)> {
         ("RIDGE_SOCKET".to_string(), socket.to_string_lossy().into_owned()),
         ("RIDGE_PANE".to_string(), pane.0.to_string()),
         ("RIDGE_MEMORY_V1".to_string(), socket.to_string_lossy().into_owned()),
+        ("RIDGE_AWARENESS_V1".to_string(), socket.to_string_lossy().into_owned()),
     ];
     if let Ok(exe) = std::env::current_exe() {
         env.push(("RIDGE_BIN".to_string(), exe.to_string_lossy().into_owned()));
