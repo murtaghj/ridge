@@ -220,6 +220,29 @@ def earlier_tabs(exe, home, damaged):
           ("damaged history" if damaged else "a failed history write"), flush=True)
 
 
+def damaged_inbox(exe, home):
+    """A failed capture must survive until the damaged file is moved aside."""
+    store = home / "Library/Application Support/Ridge"
+    store.mkdir(parents=True, mode=0o700)
+    path = store / "inbox.json"
+    path.write_bytes(b'{"broken":')
+    path.chmod(0o600)
+    with instance(exe, home) as (p, _, ready, cli):
+        cli(1, "status", "failed", "staging timed out")
+        wait_for(p, (store / "inbox.lock").is_file)
+        assert path.read_bytes() == b'{"broken":'
+        path.rename(store / "original.json")
+        wait_for(p, path.is_file)
+        entry, = json.loads(path.read_bytes())["entries"]
+        assert entry["text"] == "staging timed out" and entry["count"] == 1
+        for count in (2, 3):
+            cli(1, "status", "failed", "staging timed out")
+            wait_for(p, lambda: json.loads(path.read_bytes())["entries"][0]["count"] == count)
+        entry, = json.loads(path.read_bytes())["entries"]
+        assert entry["count"] == 3 and ready(1)
+    print("PASS  Damaged inbox preserved, retry captured the failure once, three reports grouped", flush=True)
+
+
 def silent_named_tab(exe, home):
     """A named background tab can ask before it writes its title."""
     with instance(exe, home) as (p, log, ready, cli):
@@ -396,6 +419,7 @@ def main():
         blocked_history(exe, root / "history-blocked")
         command_consent(exe, root / "command-consent")
         quiet_agent(exe, root / "quiet-agent")
+        damaged_inbox(exe, root / "damaged-inbox")
         silent_named_tab(exe, root / "silent-named-tab")
         if args.load:
             load(exe, root / "load", args.seconds)
