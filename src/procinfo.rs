@@ -188,6 +188,10 @@ pub fn display_title(title: &TabTitle, agent: Option<&str>, only_shell: bool, os
 /// unknown, and otherwise its last component. Login shells report their name
 /// as `-zsh`; the dash is dropped.
 pub fn tab_title(info: &ForegroundInfo, home: &Path) -> TabTitle {
+    title_with_branch(info, home, info.cwd.as_deref().and_then(crate::git::branch))
+}
+
+pub(crate) fn title_with_branch(info: &ForegroundInfo, home: &Path, branch: Option<String>) -> TabTitle {
     let program = crate::agent::detect::program_name(&info.args, &info.name);
     let folder = match &info.cwd {
         None => "?".to_owned(),
@@ -198,7 +202,7 @@ pub fn tab_title(info: &ForegroundInfo, home: &Path) -> TabTitle {
         },
     };
     // In a git repository: the branch too.
-    let folder = match info.cwd.as_deref().and_then(crate::git::branch) {
+    let folder = match branch {
         Some(branch) => format!("{folder} · {branch}"),
         None => folder,
     };

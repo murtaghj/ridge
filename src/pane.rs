@@ -94,6 +94,8 @@ pub struct Pane {
     /// Kept on the pane so it follows a tab across windows. Never persisted.
     pub(crate) last_interaction: Option<std::time::Instant>,
     pub(crate) memory_lookup: Option<crate::agent::memory::Lookup>,
+    /// Canonical Git working tree of a foreground agent, from title polling.
+    pub(crate) checkout: Option<Arc<Path>>,
 }
 
 /// What a pane's child sees: the terminal's identity, and (when Ridge is
@@ -183,6 +185,7 @@ impl Pane {
             carried_name: None,
             last_interaction: None,
             memory_lookup: None,
+            checkout: None,
         })
     }
 

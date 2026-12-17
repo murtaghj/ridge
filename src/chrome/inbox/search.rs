@@ -372,6 +372,9 @@ impl NeedsYouMenu {
         let memory = self.view == View::Memory;
         let history = self.view == View::History;
         let active = (memory || history) && self.search.active();
+        if active && let Some(ListItem::Nav(nav)) = items.first_mut() {
+            nav.shared = None;
+        }
         if memory || history && active {
             let records: HashMap<_, _> = items
                 .iter()

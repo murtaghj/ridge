@@ -17,6 +17,22 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+## Check teams and shared checkouts
+
+1. In a disposable profile, open a shell and run `ridge tab new --team
+   --name Review`. Open a second member from Review. Fold the team from
+   the lead, quit, start Ridge again and reopen the whole run. Check the
+   lead still has two members, the team is folded and choosing Review in
+   tab search unfolds it. Reopening just Review should give one tab.
+2. Start agents in the root and a subfolder of one checkout, then a third
+   in a linked worktree. Move one of the first two tabs to another window.
+   Check that **Needs You → All** counts two agents sharing the checkout,
+   that the badge is unchanged and that searching tabs for `shared` finds
+   the affected tab in each window. Exit the second agent. Check that the
+   notice and both tab labels clear.
+3. To inspect the panel without live agents, run the renderer with
+   `RIDGE_SNAPSHOT_INBOX=shared target/release/examples/strip_snapshot /tmp/ridge-shared.png 1100 3 - agents`.
+
 ## Check the Needs You badge
 
 1. In a disposable home, run `ridge status failed "staging timed out"`

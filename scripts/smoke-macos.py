@@ -44,6 +44,24 @@ source "$HOME/requests"
 print -r -- "$RIDGE_SOCKET" > "$HOME/ready-$RIDGE_PANE"
 [[ -f "$HOME/silent-$RIDGE_PANE" ]] || print 'Ridge QA   |   isolated local pane'
 while true; do
+    if [[ -f "$HOME/workspace" ]]; then
+        role=claude
+        if [[ "$RIDGE_PANE" == 2 ]]; then role=codex; cd "$HOME/src" || exit 1; fi
+        if [[ "$RIDGE_PANE" == 3 ]]; then cd "$HOME/other" || exit 1; fi
+        exec -a "$role" /bin/zsh -fc '
+            zmodload zsh/zselect || exit 1
+            print "Isolated agent"
+            while true; do
+                if [[ "$RIDGE_PANE" == 2 && -f "$HOME/move" ]]; then
+                    cd "$HOME/.." || exit 1
+                    print "Moved out of the checkout"
+                    break
+                fi
+                zselect -t 10
+            done
+            while true; do zselect -t 10; done
+        ' stand-in
+    fi
     if [[ -f "$HOME/quiet" ]]; then
         exec -a claude /bin/zsh -fc '
             zmodload zsh/zselect || exit 1
@@ -84,7 +102,7 @@ def instance(exe, home, *flags):
     shell.write_text(STAND_IN)
     shell.chmod(0o700)
     env = dict(HOME=str(home), SHELL=str(shell), TMPDIR=str(home) + "/",
-               PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", RUST_LOG="ridge=info")
+               PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8", RUST_LOG="ridge=info,ridge::git=debug")
     log = home / "app.log"
     with log.open("w") as output:
         process = subprocess.Popen([exe, *flags], cwd=home, env=env, stdin=subprocess.DEVNULL,
@@ -272,7 +290,45 @@ def team_session(exe, home):
         group, = window["teams"]["groups"]
         assert group == {"lead": 0, "members": [1, 2], "folded": False}
         assert {window["tabs"][i]["name"] for i in group["members"]} == {"Review", "Tests"}
-    print("PASS  Team tabs created through the CLI share one saved lead", flush=True)
+    # Simulate a clean exit so the next launch archives the previous run.
+    (path.parent / "running").unlink(missing_ok=True)
+    with instance(exe, home) as (p, _, _, _):
+        history = path.parent / "history.json"
+        wait_for(p, history.is_file)
+        saved = json.loads(history.read_bytes())["history"][0]["snapshot"]["windows"][0]
+        assert saved["teams"] == window["teams"]
+        assert [t.get("name") for t in saved["tabs"]] == [t.get("name") for t in window["tabs"]]
+    print("PASS  CLI team membership and names survive relaunch in the saved run", flush=True)
+
+
+def shared_checkout(exe, home):
+    """Two agents share a checkout, one works in a linked tree at the same commit."""
+    home.mkdir()
+    (home / "src").mkdir()
+    def git(*args):
+        subprocess.run(["/usr/bin/git", *args], cwd=home, check=True,
+                       env=dict(HOME=str(home), PATH="/usr/bin:/bin", GIT_CONFIG_NOSYSTEM="1"))
+    git("init", "-q")
+    git("-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+        "commit", "-q", "--allow-empty", "-m", "Test")
+    git("worktree", "add", "-q", "--detach", "other")
+    with instance(exe, home, "--allow-shell-tabs-here") as (p, log, ready, cli):
+        for n in (2, 3):
+            cli(1, "tab", "new")
+            wait_for(p, lambda: ready(n))
+        (home / "workspace").touch()
+        path = home / ".config/ridge/sessions.json"
+        def detected():
+            if not path.exists():
+                return False
+            tabs = json.loads(path.read_bytes())["windows"][0]["tabs"]
+            return sorted(t.get("agent") or "" for t in tabs) == ["claude", "claude", "codex"]
+        wait_for(p, detected)
+        wait_for(p, lambda: "shared checkout agents: 2" in log.read_text())
+        (home / "move").touch()
+        wait_for(p, lambda: "shared checkout agents: 0" in log.read_text())
+        assert "shared checkout agents: 3" not in log.read_text()
+    print("PASS  Shared checkout excludes linked worktrees and clears after Codex moves away", flush=True)
 
 
 def quiet_agent(exe, home):
@@ -444,6 +500,7 @@ def main():
         damaged_inbox(exe, root / "damaged-inbox")
         silent_named_tab(exe, root / "silent-named-tab")
         team_session(exe, root / "team")
+        shared_checkout(exe, root / "shared")
         if args.load:
             load(exe, root / "load", args.seconds)
 

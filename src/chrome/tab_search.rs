@@ -34,6 +34,7 @@ pub struct TabRow {
     pub id: PaneId,
     pub title: String,
     pub agent: String,
+    pub shared: Option<usize>,
     pub folder: String,
     pub last_interaction: Option<Instant>,
 }
@@ -62,7 +63,8 @@ impl TabRow {
         if query.is_empty() {
             return true;
         }
-        let text = format!("{} {} {}", self.title, self.agent, self.folder).to_lowercase();
+        let mut text = format!("{} {} {}", self.title, self.agent, self.folder).to_lowercase();
+        if self.shared.is_some() { text.push_str(" shared checkout"); }
         query.split_whitespace().all(|term| text.contains(term))
     }
 }
@@ -268,11 +270,21 @@ mod tests {
             .map(|n| TabRow {
                 id: PaneId(n),
                 title: format!("Build {n}"),
+                shared: None,
                 last_interaction: None,
                 agent: if n % 2 == 0 { "Codex" } else { "Claude Code" }.into(),
                 folder: format!("~/work/project-{:02}", n % 3),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_shared_checkout_is_searchable_together_with_provider_and_folder() {
+        let mut rows = tabs();
+        rows[1].shared = Some(2);
+        assert!(rows[1].matches("shared codex project-02"));
+        assert!(!rows[1].matches("shared claude"));
+        assert!(!rows[0].matches("shared"));
     }
 
     #[test]

@@ -130,6 +130,17 @@ show that the agent has paused. Background work may still be running.
 Amber means the agent needs input and red means it failed. Those tabs keep their glow and dot until the status changes.
 Idle tabs show the icon alone.
 
+When agents share a Git checkout, **Needs You → All** shows a notice.
+Hover over a tab to see how many agents share its checkout, or search
+tabs for `shared` to find them in the current window. You can narrow the
+search with a folder or agent name, for example `shared codex`.
+
+Ridge compares the working folders of recognised agents across the windows
+of this running app, including idle agents. Subfolders of the same checkout
+count together. Linked worktrees and separate clones count separately.
+The notice means agents can edit the same files. It doesn't detect actual
+edits, change Git state or add to the request count.
+
 The pill at the right of the tab strip has two controls.
 
 - **Keep Awake** shows a blue cup while Ridge keeps your Mac awake during

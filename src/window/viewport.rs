@@ -159,7 +159,7 @@ impl TermWindow {
             }
         }
         let mut card = Frame::default();
-        self.refresh_tab_search(&app.home);
+        self.refresh_tab_search(app);
         if let Some(menu) = &mut self.tab_search {
             let size = self.window.inner_size().to_logical(self.scale as f64);
             let search = menu.layout(size, layout.search.right());
@@ -258,6 +258,9 @@ impl TermWindow {
                         if let Some(link) = p.status().codex_link() {
                             title.push('\n');
                             title.push_str(link.tip());
+                        }
+                        if let Some(n) = app.checkouts.shared.as_ref().and_then(|s| s.count(p.id())) {
+                            title.push_str(&format!("\nShared checkout · {n} agents"));
                         }
                         title
                     },

@@ -106,6 +106,7 @@ pub struct AppCtx {
     pub inbox: crate::agent::inbox::Inbox,
     pub last_look: crate::chrome::needs_you::LastLook,
     pub inbox_sessions: crate::chrome::inbox::source::Sessions,
+    pub(crate) checkouts: crate::git::Checkouts,
     pub home: PathBuf,
     pub(crate) shell_tabs_in: Option<PathBuf>,
     gpu: Option<Rc<GpuContext>>,
@@ -125,6 +126,7 @@ impl AppCtx {
             inbox,
             last_look: Default::default(),
             inbox_sessions: Default::default(),
+            checkouts: Default::default(),
             home: std::env::home_dir().unwrap_or_default(),
             shell_tabs_in: None,
             gpu: None,
@@ -522,6 +524,18 @@ impl TermWindow {
 
     pub fn pane_ids(&self) -> impl Iterator<Item = PaneId> + '_ {
         self.tabs.iter().map(Pane::id)
+    }
+
+    pub(crate) fn agent_checkouts(&self) -> impl Iterator<Item = (PaneId, &Arc<Path>)> + Clone + '_ {
+        self.tabs.iter().filter_map(|pane| {
+            pane.status().agent()?;
+            Some((pane.id(), pane.checkout.as_ref()?))
+        })
+    }
+
+    pub(crate) fn refresh_checkouts(&mut self) {
+        if let Some(menu) = &mut self.needs_you { menu.invalidate_sources(); }
+        self.window.request_redraw();
     }
 
     /// Remove tab `i` to move it elsewhere. The window may be left empty.
@@ -1121,7 +1135,7 @@ impl TermWindow {
         }
     }
 
-    fn refresh_tab_search(&mut self, home: &Path) {
+    fn refresh_tab_search(&mut self, app: &AppCtx) {
         let Some(menu) = self.tab_search.as_mut() else { return };
         let tabs = self.tabs.iter().map(|pane| {
             let id = pane.id();
@@ -1133,8 +1147,9 @@ impl TermWindow {
                 other => other.unwrap_or_default(),
             };
             let folder = status.session_cwd().map(Path::new).or_else(|| self.cwds.get(&id).map(PathBuf::as_path))
-                .map(|cwd| crate::chrome::tip::home_relative(cwd, home)).unwrap_or(title.folder);
-            TabRow { id, title: title.program, agent: agent.into(), folder, last_interaction: pane.last_interaction }
+                .map(|cwd| crate::chrome::tip::home_relative(cwd, &app.home)).unwrap_or(title.folder);
+            let shared = app.checkouts.shared.as_ref().and_then(|s| s.count(id));
+            TabRow { id, title: title.program, agent: agent.into(), shared, folder, last_interaction: pane.last_interaction }
         }).collect();
         menu.refresh(tabs, self.tabs.active_item().id(), self.window.inner_size().height as f32 / self.scale);
     }
@@ -1151,7 +1166,7 @@ impl TermWindow {
             self.note_visit();
             self.tab_search = Some(TabSearch::default());
             self.refresh_link();
-            self.refresh_tab_search(&app.home);
+            self.refresh_tab_search(app);
         }
         self.window.request_redraw();
     }
@@ -2258,6 +2273,7 @@ impl TermWindow {
         let Some(pane) = self.tabs.iter_mut().find(|p| p.id() == id) else { return };
         let Some(mut fg) = pane.foreground() else {
             pane.memory_lookup = None;
+            pane.checkout = None;
             return;
         };
         if pane.memory_lookup.is_some() {
@@ -2269,8 +2285,16 @@ impl TermWindow {
         if agent.as_deref() == Some("codex") && let Some(cwd) = pane.status().session_cwd() {
             fg.cwd = Some(PathBuf::from(cwd));
         }
+        let base = if agent.is_some() {
+            let (root, branch) = fg.cwd.as_deref().and_then(crate::git::checkout).unzip();
+            pane.checkout = root;
+            crate::procinfo::title_with_branch(&fg, home, branch)
+        } else {
+            pane.checkout = None;
+            tab_title(&fg, home)
+        };
         let label = pane.status().session_title().or_else(|| pane.osc_title());
-        let mut title = display_title(&tab_title(&fg, home), agent.as_deref(), only_shell, label);
+        let mut title = display_title(&base, agent.as_deref(), only_shell, label);
         // A name it was given stands in for the one worked out.
         if let Some(name) = self.names.get(&id) {
             title = crate::procinfo::named(name);

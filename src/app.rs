@@ -6,8 +6,7 @@ use crate::agent::sessions;
 use crate::platform::macos_notify::notification_text;
 use crate::platform::{PowerAssertion, set_dock_badge};
 use crate::agent::persistence::{self, SaveTimer};
-use crate::chrome::needs_you::with_plan;
-use crate::chrome::inbox::items as inbox_items;
+use crate::chrome::needs_you::{ListItem, with_plan};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
@@ -26,6 +25,14 @@ use crate::events::{EventProxy, UserEvent};
 use crate::pane::{GridSize, PaneId};
 use crate::render::glyphs::CellMetrics;
 use crate::window::{AppCtx, FirstTab, TermWindow, WindowOutcome};
+
+fn inbox_items(rows: &[AgentRow], ctx: &AppCtx) -> Vec<ListItem> {
+    let mut items = crate::chrome::inbox::items(rows, &ctx.inbox);
+    if let Some(ListItem::Nav(nav)) = items.first_mut() {
+        nav.shared = ctx.checkouts.shared.clone();
+    }
+    items
+}
 
 // At 13.5 pt JetBrains Mono still rounds to the same Mac cell width
 // at both 1x and 2x. Other platforms convert points at 96 dpi.
@@ -646,6 +653,7 @@ impl App {
         self.keep_sessions(false);
         self.keep_scrollback(false);
         self.offer_claude_addon();
+        let sharing_changed = self.ctx.checkouts.refresh(self.windows.values().flat_map(TermWindow::agent_checkouts));
         let rows = self.agent_rows();
         self.ctx.last_look.retain_current(&rows);
         self.ctx.inbox.sync(&rows);
@@ -672,8 +680,9 @@ impl App {
         for window in self.windows.values_mut() {
             window.keep_buttons_placed();
             window.set_board(waiting, awake);
+            if sharing_changed { window.refresh_checkouts(); }
             if window.needs_you_changed(&rows, &plan, &self.ctx) {
-                let list = items.get_or_insert_with(|| with_plan(inbox_items(&rows, &self.ctx.inbox), plan.clone()));
+                let list = items.get_or_insert_with(|| with_plan(inbox_items(&rows, &self.ctx), plan.clone()));
                 window.update_needs_you(list.clone(), &self.ctx.inbox, &self.ctx.inbox_sessions);
             }
         }
@@ -714,13 +723,13 @@ impl App {
                 self.ctx.inbox.refresh();
                 #[cfg(unix)]
                 { self.local_budget = Default::default(); }
-                let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
+                let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
                     window.open_needs_you(items, &self.ctx.last_look);
                 }
             },
             WindowOutcome::FilterNeedsYou(changes) => {
-                let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx.inbox), self.plan_text());
+                let items = with_plan(inbox_items(&self.agent_rows(), &self.ctx), self.plan_text());
                 if let Some(window) = self.windows.get_mut(&from) {
                     window.filter_needs_you(changes, items, &self.ctx.inbox, &self.ctx.inbox_sessions);
                 }

@@ -844,6 +844,10 @@ pub fn draw_needs_you(
             centred_label(cache, &label, ink(menu.changes_only), changes, s, panel);
         }
     }
+    let sharing = match menu.items.first() {
+        Some(ListItem::Nav(nav)) => nav.shared.as_deref(),
+        _ => None,
+    };
     for ((i, item), rect) in menu.items.iter().enumerate().skip(layout.first).zip(&layout.items) {
         let right = if i == 0 && layout.above.is_none() { heading_right(*rect) } else { rect.right() - 8.0 };
         match item {
@@ -904,6 +908,16 @@ pub fn draw_needs_you(
                         centred_text(cache,label,fg,area,small,s,frame);
                     }
                 }
+                if let Some(shared) = &nav.shared {
+                    let below = usize::from(nav.unsaved) + usize::from(nav.filtered_total.is_some());
+                    let cy = rect.y + rect.h - 20.0 - 28.0 * below as f32;
+                    frame.rects.push(dot(rect.x + 6.0, cy, palette::waiting()));
+                    let mut message = vec![run(&shared.summary, palette::card_body(), 500)];
+                    if rect.w > 510.0 {
+                        message.push(run("     ·     Search tabs for “shared”", palette::title(), 400));
+                    }
+                    line(cache, s, &message, by, rect.x + 18.0, cy, rect.right(), &mut frame.glyphs);
+                }
                 if let Some(summary) = nav.filter_summary(menu.change_count, rect.w) {
                     let cy = rect.y + rect.h - if nav.unsaved { 48.0 } else { 20.0 };
                     line(cache, s, &[run(&summary, palette::card_body(), 400)], by, rect.x + 2.0, cy, rect.right(), &mut frame.glyphs);
@@ -951,13 +965,15 @@ pub fn draw_needs_you(
                 } else {
                     &card.title
                 };
+                let mut meta = vec![run(&card.label(), accent, 600)];
+                if let Some(n) = card.pane.and_then(|id| sharing?.count(id)) {
+                    meta.push(run(&format!("    ·    Shared ×{n}"), palette::title(), 400));
+                }
+                meta.push(run(&format!("    ·    {title}"), palette::title(), 400));
                 line(
                     cache,
                     s,
-                    &[
-                        run(&card.label(), accent, 600),
-                        run(&format!("    ·    {title}"), palette::title(), 400),
-                    ],
+                    &meta,
                     by,
                     x + 16.0,
                     cy,
@@ -1026,7 +1042,12 @@ pub fn draw_needs_you(
                 let waiting = row.status == Status::Waiting;
                 let state = if waiting { mark_colour(row.mark) } else { palette::working() };
                 frame.rects.push(dot(rect.x + L::DOT_X, parts.title_cy, state));
-                let (head, place) = headline(row);
+                let (head, mut place) = headline(row);
+                if let Some(n) = sharing.and_then(|s| s.count(row.pane)) {
+                    let mut label = format!("Shared ×{n}");
+                    if let Some(text) = place { label.push_str(&format!(" · {text}")); }
+                    place = Some(label);
+                }
                 use crate::chrome::needs_you::{context_bar, context_of};
                 // How full it is, as a bar; anything else it has used, in words.
                 let (full, spent) = row.usage.as_deref().map_or((None, None), context_of);
@@ -1470,6 +1491,10 @@ pub fn draw_tab_search(
             (_, true) => tab.agent.clone(),
             _ => format!("{}  ·  {}", tab.agent, tab.folder),
         };
+        let detail = match tab.shared {
+            Some(n) => format!("Shared checkout ×{n}  ·  {detail}"),
+            None => detail,
+        };
         let ty = if detail.is_empty() { y } else { y - 8.0 };
         line(cache, s, &text(&tab.title, palette::active_title(), 500), 13.0 * s, left, ty, limit, &mut frame.glyphs);
         if !detail.is_empty() {
@@ -1678,6 +1703,7 @@ mod tests {
         let size = winit::dpi::LogicalSize::new(320.0, 400.0);
         let rows = (1..=2).map(|id| TabRow {
             id: PaneId(id), title: "Build".into(), agent: "Codex".into(), folder: "~/api".into(),
+            shared: Some(2),
             last_interaction: Some(now - Duration::from_secs(120 * id)),
         }).collect();
         menu.refresh(rows, PaneId(1), size.height);

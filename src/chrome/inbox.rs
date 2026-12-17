@@ -37,6 +37,7 @@ pub struct Nav {
     pub pending_pin: Option<String>,
     /// Number of cards in this tab before applying New & updated.
     pub filtered_total: Option<usize>,
+    pub shared: Option<std::sync::Arc<crate::git::Sharing>>,
     pub memory: bool,
 }
 
@@ -86,7 +87,7 @@ impl Nav {
         if w < 846.0 { 86.0 } else { 58.0 }
     }
     pub fn height(&self, w: f32) -> f32 {
-        let extra = usize::from(self.filtered_total.is_some()) + usize::from(self.unsaved);
+        let extra = usize::from(self.filtered_total.is_some()) + usize::from(self.unsaved) + usize::from(self.shared.is_some());
         Self::tabs_height(w) + self.search.map_or(0.0, |s| s.height(w)) + 28.0 * extra as f32
     }
 
@@ -666,6 +667,9 @@ pub fn filtered(mut items: Vec<ListItem>, view: View, last: &LastLook, changes: 
     }
     rows.extend(calm);
     nav.filtered_total = changes.then_some(total);
+    if view != View::All || changes {
+        nav.shared = None;
+    }
     if rows.is_empty() && !changes {
         rows.push(ListItem::Header(match view {
             View::Decisions => "No open decisions",
@@ -1033,6 +1037,24 @@ pub fn manage_saved(inbox: &Inbox) -> Vec<ListItem> {
 mod tests {
     use super::*;
     use crate::render::glyphs::GlyphCache;
+
+    #[test]
+    fn shared_checkout_is_only_a_notice_on_the_overview() {
+        let mut state = crate::git::Checkouts::default();
+        let root = std::sync::Arc::from(std::path::Path::new("/project"));
+        state.refresh([(PaneId(1), &root), (PaneId(2), &root)].into_iter());
+        let nav = Nav { shared: state.shared, ..Default::default() };
+        for width in [320.0, 1200.0] {
+            assert_eq!(nav.height(width), Nav::default().height(width) + 28.0);
+        }
+        for (view, changes) in [(View::All, false), (View::All, true), (View::Decisions, false), (View::History, false)] {
+            let (items, count) = filtered(vec![ListItem::Nav(nav.clone())], view, &LastLook::default(), changes);
+            let ListItem::Nav(nav) = &items[0] else { panic!() };
+            assert_eq!(nav.shared.is_some(), view == View::All && !changes);
+            assert_eq!(count, 0);
+            assert!(items.iter().all(|i| matches!(i, ListItem::Nav(_) | ListItem::Header(_))));
+        }
+    }
 
     #[test]
     fn paired_incident_cards_leave_room_for_a_wrapped_lesson_above_the_buttons() {

@@ -8,7 +8,7 @@
 //! `working` as the last argument shows agents working in the strip alone.
 //! `RIDGE_SNAPSHOT_TIP=tab:N|count|cup` shows that thing's tooltip.
 //! `RIDGE_SNAPSHOT_BUDGET=1` adds a simulated Claude monthly budget to the agents view.
-//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents|suggestions|matches|related|connections` shows the agent inbox.
+//! `RIDGE_SNAPSHOT_INBOX=all|approval|editor|decisions|incidents|suggestions|matches|related|connections|shared` shows the agent inbox.
 //! `RIDGE_SNAPSHOT_WAITING=N` sets the badge count. `RIDGE_SNAPSHOT_PINNED=1` pins the cup.
 
 #[cfg(unix)]
@@ -54,6 +54,8 @@ fn main() {
         &[("codex","release"), ("claude","payments")]
     } else if suggestions {
         &[("codex", "release"), ("claude", "layout")]
+    } else if fixture == "shared" {
+        &[("claude", "ridge"), ("codex", "src"), ("codex", "docs")]
     } else if inbox_fixture {
         &[("claude","auth"), ("codex","payments"), ("codex","api"), ("claude","ridge")]
     } else if mixed {
@@ -106,7 +108,7 @@ fn main() {
         Vec::new()
     };
     let hidden = if folded { 0b1110 } else { 0 };
-    let waiting = std::env::var("RIDGE_SNAPSHOT_WAITING").ok().and_then(|n| n.parse().ok()).unwrap_or(if agents && !suggestions { 2 } else { 0 });
+    let waiting = std::env::var("RIDGE_SNAPSHOT_WAITING").ok().and_then(|n| n.parse().ok()).unwrap_or(if fixture == "shared" { 1 } else if agents && !suggestions { 2 } else { 0 });
     let platform = if std::env::var("RIDGE_SNAPSHOT_LINUX").is_ok() { Platform::Linux } else { Platform::current() };
     let layout = layout_strip(width, n, active, hovered_tab, platform, ridge::chrome::strip::StripExtras { fullscreen: false, waiting, hidden, pills: { let mut p = ridge::chrome::strip::Pills::default(); if let Some(m) = marks.first() { p.push(0, ridge::chrome::strip::chip_width(m)); } p } });
     use ridge::chrome::draw::{TabIcon, tab_icon};
@@ -115,6 +117,8 @@ fn main() {
     let icons: Vec<TabIcon> = if inbox_fixture {
         (0..n).map(|i| {
             let (state, mark) = match i {
+                0 if fixture == "shared" => (Status::Waiting, Mark::Asking),
+                _ if fixture == "shared" => (Status::Working, Mark::Asking),
                 _ if suggestions => (Status::Waiting, Mark::Done),
                 1 => (Status::Waiting, Mark::Failed),
                 3 => (Status::Working, Mark::Asking),
@@ -308,7 +312,13 @@ fn main() {
                 Some(Update::new(Summary::capture("The checkout tests passed. I left the release branch untouched."), false));
             latest.source.can_reply = true;
             let mut rows = vec![failure, decision, latest, rows.last().unwrap().clone()];
-            if suggestions {
+            if view == "shared" {
+                rows = vec![
+                    row(1, "claude — ridge", "Check session restore", Status::Waiting, 2, Some("Allow this command in Claude?")),
+                    row(2, "codex — src", "Refactor the tab strip", Status::Working, 0, None),
+                    row(3, "codex — docs", "Update build instructions", Status::Working, 0, None),
+                ];
+            } else if suggestions {
                 rows = [
                     ("codex — release", "The local preview is ready. Desktop and mobile checks passed.\nShould I go ahead and deploy this?"),
                     ("claude — layout", "Both layouts passed the accessibility review. Which approach would you prefer?"),
@@ -337,6 +347,12 @@ fn main() {
                 _ => View::All,
             };
             let mut items = inbox::items(&rows, &inbox);
+            if view == "shared" && let Some(ridge::chrome::needs_you::ListItem::Nav(nav)) = items.first_mut() {
+                let root = std::sync::Arc::from(std::path::Path::new("/projects/ridge"));
+                let mut checkouts = ridge::git::Checkouts::default();
+                checkouts.refresh(rows[..2].iter().map(|r| (r.pane, &root)));
+                nav.shared = checkouts.shared;
+            }
             if !suggestions {
                 items.push(menu.items.pop().unwrap());
             }
