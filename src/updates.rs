@@ -95,6 +95,7 @@ pub(crate) fn check_cli() -> i32 {
 struct Settings {
     paused: bool,
     attempted: Option<u64>,
+    succeeded: Option<u64>,
     latest: Option<String>,
 }
 
@@ -171,6 +172,8 @@ pub(crate) struct Updates {
     path: Option<PathBuf>,
     settings: Settings,
     next: Option<Instant>,
+    wall_due: Option<u64>,
+    save_pending: Option<(u64, Version)>,
     started: Option<u64>,
     confirmed: bool,
     last: Option<Version>,
@@ -199,15 +202,29 @@ impl Updates {
     }
 
     fn schedule(&mut self, minimum: Duration) {
-        self.next = self
-            .daily()
-            .then(|| Instant::now() + self.settings.delay(unix_time()).max(minimum));
+        let now = unix_time();
+        let wait = self.settings.delay(now).max(minimum);
+        self.next = self.daily().then(|| Instant::now() + wait);
+        self.wall_due = self.daily().then(|| now.saturating_add(wait.as_secs()));
+    }
+
+    // An Instant can stop during sleep. Recheck wall time when the event
+    // loop resumes, then claim the daily slot under the cross-process lock.
+    pub fn due(&self, now: Instant) -> bool {
+        self.next
+            .is_some_and(|next| now >= next || self.wall_due.is_some_and(|due| unix_time() >= due))
+    }
+
+    fn retry(&mut self) {
+        self.next = Some(Instant::now() + Duration::from_secs(2));
+        self.wall_due = None;
     }
 
     fn settings_error(&mut self) {
         self.error = Some("Can’t save settings. Daily checks paused.");
         self.settings.paused = true;
         self.next = None;
+        self.wall_due = None;
     }
 
     pub fn daily(&self) -> bool {
@@ -264,6 +281,9 @@ impl Updates {
                 self.error = None;
                 self.schedule(START_DELAY);
             }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.error = Some("Settings busy. Try changing this again.");
+            }
             Err(_) => self.settings_error(),
         }
     }
@@ -288,6 +308,12 @@ impl Updates {
                     self.settings = settings;
                     self.schedule(START_DELAY);
                 }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if !manual {
+                        self.retry();
+                        return false;
+                    }
+                }
                 Err(_) => {
                     self.settings_error();
                     if !manual {
@@ -305,6 +331,10 @@ impl Updates {
     }
 
     pub fn check(&mut self, proxy: EventProxy, manual: bool) {
+        if !manual && let Some((at, version)) = self.save_pending.take() {
+            self.save_result(at, version);
+            return;
+        }
         if !self.start(manual, unix_time()) {
             return;
         }
@@ -325,31 +355,34 @@ impl Updates {
         };
         match result {
             Err(e) => self.error = Some(e),
-            Ok(v) => {
-                if let Some(path) = &self.path
-                    && self.settings.attempted == Some(started)
-                {
-                    match Settings::edit(path, |s| {
-                        if s.attempted != Some(started) {
-                            return false;
-                        }
-                        s.latest = Some(format!("v{v}"));
-                        true
-                    }) {
-                        Ok(settings) => {
-                            self.settings = settings;
-                            self.schedule(START_DELAY);
-                            if self.settings.attempted != Some(started) {
-                                self.last = self.settings.latest.as_deref().and_then(stable);
-                                return;
-                            }
-                        }
-                        Err(_) => self.settings_error(),
-                    }
-                }
-                self.last = Some(v);
-                self.confirmed = true;
+            Ok(v) => self.save_result(started, v),
+        }
+    }
+
+    fn save_result(&mut self, started: u64, v: Version) {
+        self.save_pending = None;
+        self.last = Some(v.clone());
+        self.confirmed = true;
+        let Some(path) = &self.path else { return };
+        match Settings::edit(path, |s| {
+            // An unsuccessful attempt tells us nothing about the release.
+            if s.succeeded.is_some_and(|previous| previous > started) {
+                return false;
             }
+            s.succeeded = Some(started);
+            s.latest = Some(format!("v{v}"));
+            true
+        }) {
+            Ok(settings) => {
+                self.last = settings.latest.as_deref().and_then(stable);
+                self.settings = settings;
+                self.schedule(START_DELAY);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.save_pending = Some((started, v));
+                self.retry();
+            }
+            Err(_) => self.settings_error(),
         }
     }
 }
@@ -450,6 +483,56 @@ mod tests {
         assert!(!open().daily());
         again.toggle();
         assert!(open().daily());
+    }
+
+    #[test]
+    fn transient_lock_and_sleep_do_not_disable_daily_checks() {
+        let home = tempfile::tempdir().unwrap();
+        let mut updates = Updates::open(Some(home.path()));
+        let path = updates.path.as_ref().unwrap().with_extension("lock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lock = fs::File::create(path).unwrap();
+        lock.lock().unwrap();
+        assert!(!updates.start(false, unix_time()));
+        assert!(updates.daily() && updates.deadline().is_some());
+        drop(lock);
+        assert!(updates.start(false, unix_time()));
+        updates.finish(Err(UNAVAILABLE));
+        updates.wall_due = Some(unix_time());
+        assert!(updates.due(Instant::now()));
+    }
+
+    #[test]
+    fn a_busy_save_retries_without_another_request_or_undoing_opt_out() {
+        let home = tempfile::tempdir().unwrap();
+        let open = || Updates::open(Some(home.path()));
+        let mut first = open();
+        let now = unix_time();
+        assert!(first.start(false, now));
+        open().toggle();
+        let lock = fs::File::open(first.path.as_ref().unwrap().with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        first.finish(Ok(future()));
+        assert!(first.save_pending.is_some());
+        drop(lock);
+        let (proxy, _rx) = EventProxy::channel();
+        first.check(proxy, false);
+        assert!(open().available());
+        assert!(!first.checking() && !first.daily() && first.deadline().is_none());
+    }
+
+    #[test]
+    fn later_error_does_not_discard_a_successful_result() {
+        let home = tempfile::tempdir().unwrap();
+        let open = || Updates::open(Some(home.path()));
+        let (mut slow, mut fast) = (open(), open());
+        let now = unix_time();
+        assert!(slow.start(true, now));
+        assert!(fast.start(true, now + 1));
+        fast.finish(Err(UNAVAILABLE));
+        slow.finish(Ok(future()));
+        assert!(open().available());
+        assert_eq!(open().settings.attempted, Some(now + 1));
     }
 
     #[test]

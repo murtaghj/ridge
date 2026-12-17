@@ -916,7 +916,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.preview_drop();
         let now = Instant::now();
-        if self.ctx.updates.deadline().is_some_and(|t| now >= t) {
+        if self.ctx.updates.due(now) {
             self.ctx.updates.check(self.ctx.proxy.clone(), false);
             for window in self.windows.values() { window.refresh_updates(); }
         }
