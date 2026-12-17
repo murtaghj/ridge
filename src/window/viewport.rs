@@ -181,7 +181,7 @@ impl TermWindow {
         let mut drawn_command = None;
         if let Some(confirm) = &self.confirm {
             let size = self.window.inner_size().to_logical(self.scale as f64);
-            if matches!(confirm.scope, CloseScope::RunTab(_)) {
+            if matches!(confirm.scope, CloseScope::RequestedTab { .. }) {
                 if let Some((wrapped, layout)) = crate::chrome::confirm::command_view(confirm, size, &self.cache, self.scale) {
                     draw_card(&wrapped, &layout, self.scale, &mut self.cache, &mut card);
                     drawn_command = Some(layout);
@@ -189,8 +189,8 @@ impl TermWindow {
                     self.command_shown = None;
                     let notice = ConfirmCard {
                         scope: CloseScope::SessionNotice { history: false },
-                        programs: vec!["Command too large to review".into(),
-                            "Enlarge the window to see the full command\nor press Escape to decline.".into()],
+                        programs: vec!["Request too large to review".into(),
+                            "Enlarge the window to see the full request\nor press Escape to decline.".into()],
                     };
                     draw_card(&notice, &card_layout(size), self.scale, &mut self.cache, &mut card);
                 }

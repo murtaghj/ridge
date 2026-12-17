@@ -16,6 +16,8 @@ pub const USAGE: &str = "usage:
   ridge storage backup <new-file>     verify and copy a closed encrypted profile
   ridge --unlock                      open the existing encrypted profile from a terminal
   ridge --private                     keep Ridge inbox and session data in memory for this run
+  ridge [--private | --unlock] --allow-shell-tabs-here
+                                      allow empty shell tabs in this folder for this run
   ridge codex [options] [prompt]      open Codex with the Ridge integration
   ridge claude budget [LIMIT_USD [--spent MONTH_TO_DATE_USD] | off]
                                       view or configure a local monthly estimate
@@ -27,7 +29,7 @@ pub const USAGE: &str = "usage:
   ridge status clear                  back to a plain tab
   ridge ask <question> <a> <b> [...]  ask in the needs-you list (2 to 4 options); prints the answer
   ridge tab new [--team] [--name <name>] [--dir <folder>] [-- <command>...]
-                                      open a tab here or in that folder, asking before running a command;
+                                      ask to open a tab here or in that folder
                                       --team joins it to this tab's team
   ridge tab name [<name>]             name this tab; no name: back to its own";
 
@@ -45,6 +47,12 @@ pub struct NewTab {
     pub team: bool,
     /// The name it is given, in place of the one Ridge works out.
     pub name: Option<String>,
+}
+
+impl NewTab {
+    pub(crate) fn preapproved(&self, folder: Option<&std::path::Path>) -> bool {
+        self.command.is_none() && folder == Some(self.cwd.as_path())
+    }
 }
 
 /// The longest command a new tab is given.
@@ -263,6 +271,16 @@ mod tests {
         assert_eq!((made.name.as_deref(), made.team, made.command.as_deref()), (Some("Dev server"), true, Some("npm run dev")));
         assert_eq!(tab(&["tab", "new"]).name, None);
         assert!(decode_name("7\n{\"hook_event_name\":\"Stop\"}").is_none());
+    }
+
+    #[test]
+    fn shell_tab_consent_only_covers_the_launch_folder_and_never_a_command() {
+        let here = Some(std::path::Path::new("/work/here"));
+        assert!(!tab(&["tab", "new"]).preapproved(None));
+        assert!(tab(&["tab", "new"]).preapproved(here));
+        assert!(!tab(&["tab", "new", "--dir", "other"]).preapproved(here));
+        assert!(!tab(&["tab", "new", "--dir", ".."]).preapproved(here));
+        assert!(!tab(&["tab", "new", "--", "echo", "hi"]).preapproved(here));
     }
 
     #[test]

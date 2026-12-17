@@ -180,7 +180,7 @@ fn reply_to_quit(quit: bool) {
 impl App {
     /// `fonts` is the thread started by [`crate::render::glyphs::load_fonts`]
     /// at the top of `main`.
-    pub fn new(proxy: EventLoopProxy<UserEvent>, fonts: JoinHandle<FontSystem>, launch: crate::agent::profile::Launch) -> App {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, fonts: JoinHandle<FontSystem>, launch: crate::agent::profile::Launch, shell_tabs_in: Option<std::path::PathBuf>) -> App {
         let events = EventProxy::new(proxy);
         // Listen for agents' hooks before any pane starts, so every pane
         // is told where to report.
@@ -235,6 +235,7 @@ impl App {
                 log::warn!("couldn't note that Ridge is running: {err}");
             }
         let mut ctx = AppCtx::new(events, fonts, inbox);
+        ctx.shell_tabs_in = shell_tabs_in;
         ctx.inbox_sessions.refresh(&history);
         App {
             ctx,

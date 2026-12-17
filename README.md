@@ -558,8 +558,17 @@ in the same foreground script, as shown below.
 | `ridge status clear` | A plain tab again |
 | `ridge ask "Ship it?" "Yes" "Not yet"` | The question, with buttons, in the needs-you list; prints the answer |
 | `ridge tab name "API agent"` | Names the tab it runs in; with no name, the tab goes back to its own. `ridge tab new --name "…"` names a new one |
+| `ridge tab new` | Asks you to open an empty shell. Check the folder and click **Open**. |
 | `ridge tab new --dir ~/app -- npm run dev` | Asks you to run the command in a new tab in that folder. You must click **Run** to start it outside the agent sandbox. |
 | `ridge tab new --team -- claude "Write the tests"` | The same, joined to the team of the tab that opened it |
+
+For trusted scripts that open multiple empty tabs, launch Ridge from the
+project folder with `ridge --allow-shell-tabs-here`. This lets any program in
+that Ridge instance request empty shells in the launch folder for this run.
+Shell startup files still run. Other folders require **Open** and commands
+always require **Run**. You can put `--private` or `--unlock` before this
+option. A successful `ridge tab new` means Ridge received the request.
+You can still decline it.
 
 ```sh
 ridge status working

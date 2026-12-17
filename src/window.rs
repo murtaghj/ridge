@@ -107,6 +107,7 @@ pub struct AppCtx {
     pub last_look: crate::chrome::needs_you::LastLook,
     pub inbox_sessions: crate::chrome::inbox::source::Sessions,
     pub home: PathBuf,
+    pub(crate) shell_tabs_in: Option<PathBuf>,
     gpu: Option<Rc<GpuContext>>,
     fonts: Option<SharedFonts>,
     fonts_loading: Option<JoinHandle<FontSystem>>,
@@ -125,6 +126,7 @@ impl AppCtx {
             last_look: Default::default(),
             inbox_sessions: Default::default(),
             home: std::env::home_dir().unwrap_or_default(),
+            shell_tabs_in: None,
             gpu: None,
             fonts: None,
             fonts_loading: Some(fonts_loading),
@@ -1371,7 +1373,7 @@ impl TermWindow {
                 },
                 WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                     let fallback = card_layout(self.window.inner_size().to_logical(self.scale as f64));
-                    let command = self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::RunTab(_)));
+                    let command = self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::RequestedTab { .. }));
                     let layout = if command { self.command_shown.as_ref().map_or(&fallback, |(_, l)| l) } else { &fallback };
                     let (lx, ly) = self.pointer();
                     let input = if command && self.command_shown.is_none() && layout.close.contains(lx, ly) {
@@ -1577,7 +1579,7 @@ impl TermWindow {
             PaneEvent::PtyWrite(text) => self.pane_write(i, text.into_bytes()),
             // The shell exiting closes its tab without asking.
             PaneEvent::ChildExit => {
-                if self.confirm.as_ref().is_some_and(|c| c.scope == CloseScope::RunTab(id)) {
+                if self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::RequestedTab { from, .. } if from == id)) {
                     self.cancel_close(app);
                 }
                 if self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::Tab(t) | CloseScope::Team(t) if t == id)) {
@@ -1696,7 +1698,7 @@ impl TermWindow {
                 self.window.request_redraw();
             },
             PaneEvent::OpenTab(tab) => {
-                if tab.command.is_none() {
+                if tab.preapproved(app.shell_tabs_in.as_deref()) {
                     self.open_requested_tab(id, tab, app);
                 } else if self.requested_tabs.len() < 32 {
                     // A local client is not authority to run shell commands.
@@ -1990,10 +1992,17 @@ impl TermWindow {
             || self.needs_you.is_some() || self.history.is_some() || self.tab_search.is_some() || self.popup.is_some()
             || self.find.is_some() || !self.drag.is_idle() { return; }
         while let Some((id, tab)) = self.requested_tabs.front() {
-            if self.tabs.position(|p| p.id() == *id).is_some() && let Some(command) = &tab.command {
+            if self.tabs.position(|p| p.id() == *id).is_some() {
+                let mut programs = vec![format!("Folder     {}", tab.cwd.display())];
+                if let Some(name) = &tab.name {
+                    programs.push(format!("Tab name     {name}"));
+                }
+                if let Some(command) = &tab.command {
+                    programs.push(format!("Command     {command}"));
+                }
                 self.open_card(ConfirmCard {
-                    scope: CloseScope::RunTab(*id),
-                    programs: vec![format!("Folder     {}", tab.cwd.display()), format!("Command     {command}")],
+                    scope: CloseScope::RequestedTab { from: *id, run: tab.command.is_some() },
+                    programs,
                 });
                 return;
             }
@@ -2050,7 +2059,7 @@ impl TermWindow {
     /// Act on `input` to the card that is up.
     fn answer_card(&mut self, input: CardInput, app: &AppCtx) -> WindowOutcome {
         let Some(scope) = self.confirm.as_ref().map(|c| c.scope) else { return WindowOutcome::Nothing };
-        if matches!(scope, CloseScope::RunTab(_)) && input == CardInput::ConfirmButton
+        if matches!(scope, CloseScope::RequestedTab { .. }) && input == CardInput::ConfirmButton
             && self.command_shown.as_ref().is_none_or(|(t, _)| t.elapsed() < crate::chrome::needs_you::ANSWER_SETTLE) {
             return WindowOutcome::Nothing;
         }
@@ -2074,7 +2083,7 @@ impl TermWindow {
         let card = self.confirm.take();
         self.window.request_redraw();
         match card {
-            Some(ConfirmCard { scope: CloseScope::RunTab(_), .. }) => {
+            Some(ConfirmCard { scope: CloseScope::RequestedTab { .. }, .. }) => {
                 self.requested_tabs.pop_front();
                 WindowOutcome::Nothing
             },
@@ -2095,7 +2104,7 @@ impl TermWindow {
         let Some(card) = self.confirm.take() else { return WindowOutcome::Nothing };
         self.window.request_redraw();
         match card.scope {
-            CloseScope::RunTab(id) => {
+            CloseScope::RequestedTab { from: id, .. } => {
                 if let Some((source, tab)) = self.requested_tabs.pop_front() && source == id {
                     self.open_requested_tab(id, tab, app);
                 }

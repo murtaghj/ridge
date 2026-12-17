@@ -19,6 +19,9 @@ fn main() {
     if let Some(code) = ridge::cli::run(&args) {
         std::process::exit(code);
     }
+    let shell_tabs_in = if ridge::cli::allow_shell_tabs_here(&args) {
+        std::env::current_dir().ok()
+    } else { None };
     // An explicit terminal unlock must fail closed even without a display.
     let use_terminal = args.first().is_some_and(|s| s == "--unlock")
         || (cfg!(unix) && std::fs::File::open("/dev/tty").is_ok());
@@ -55,7 +58,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             ridge::platform::macos::menu_proxy(proxy.clone());
             ridge::platform::macos_notify::init(proxy.clone());
-            Ok(App::new(proxy, fonts, profile))
+            Ok(App::new(proxy, fonts, profile, shell_tabs_in))
         }),
     };
     event_loop.run_app(&mut startup).expect("run");

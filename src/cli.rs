@@ -3,9 +3,31 @@
 
 use std::io::Read;
 
+// Only exact GUI launch arguments can grant this. Never take it from
+// a pane's environment, a tab request or a platform launch flag's value.
+pub fn allow_shell_tabs_here(args: &[String]) -> bool {
+    match args {
+        [flag] => flag == "--allow-shell-tabs-here",
+        [mode, flag] if matches!(mode.as_str(), "--private" | "--unlock") =>
+            flag == "--allow-shell-tabs-here",
+        _ => false,
+    }
+}
+
+#[test]
+fn a_shell_tab_grant_must_be_an_explicit_launch_option() {
+    let flag = "--allow-shell-tabs-here".to_owned();
+    assert!(allow_shell_tabs_here(std::slice::from_ref(&flag)));
+    assert!(allow_shell_tabs_here(&["--private".into(), flag.clone()]));
+    assert!(!allow_shell_tabs_here(&["-NSExample".into(), flag.clone()]));
+    assert!(!allow_shell_tabs_here(&["tab".into(), "new".into(), flag]));
+    assert!(!allow_shell_tabs_here(&[]));
+}
+
 /// Run `args` if they name a command: its exit code. `None` means start
 /// the terminal as usual.
 pub fn run(args: &[String]) -> Option<i32> {
+    if allow_shell_tabs_here(args) { return None; }
     match args.first().map(String::as_str) {
         #[cfg(unix)]
         Some("codex") => Some(crate::agent::codex::launch(&args[1..])),

@@ -142,7 +142,7 @@ def private_run(exe, home):
     config.mkdir(parents=True)
     snapshot = config / "sessions.json"
     snapshot.write_bytes(b"private test should never read or repair this")
-    with instance(exe, home, "--private") as (process, log, ready, cli):
+    with instance(exe, home, "--private", "--allow-shell-tabs-here") as (process, log, ready, cli):
         cli(1, "status", "failed", "QA private canary 7193")
         cli(1, "tab", "new", "--dir", str(home))
         wait_for(process, lambda: ready(2))
@@ -245,7 +245,7 @@ def damaged_inbox(exe, home):
 
 def silent_named_tab(exe, home):
     """A named background tab can ask before it writes its title."""
-    with instance(exe, home) as (p, log, ready, cli):
+    with instance(exe, home, "--allow-shell-tabs-here") as (p, log, ready, cli):
         (home / "silent-2").touch()
         cli(1, "tab", "new", "--name", "Design")
         wait_for(p, lambda: ready(2))
@@ -304,11 +304,17 @@ def quiet_agent(exe, home):
 
 
 def command_consent(exe, home):
-    with instance(exe, home) as (p, _, ready, cli):
-        cli(1, "tab", "new", "--", "echo", "test")
-        time.sleep(0.8)
-        assert p.poll() is None and not ready(2), "A command started before approval"
-    print("PASS  A socket command waits for the user's approval", flush=True)
+    home.mkdir()
+    for i, (flags, request) in enumerate([
+            ([], ["--", "echo", "test"]),
+            ([], []),
+            (["--allow-shell-tabs-here"], ["--", "echo", "test"]),
+            (["--allow-shell-tabs-here"], ["--dir", str(home)])]):
+        with instance(exe, home / str(i), *flags) as (p, _, ready, cli):
+            cli(1, "tab", "new", *request)
+            time.sleep(0.8)
+            assert p.poll() is None and not ready(2), "A shell started before approval"
+    print("PASS  Shell and command requests wait for approval, automation stays in its launch folder", flush=True)
 
 
 def blocked_history(exe, home):
@@ -320,7 +326,7 @@ def blocked_history(exe, home):
     text = config / "scrollback/1.txt"
     text.parent.mkdir()
     text.write_text("old text")
-    with instance(exe, home) as (p, _, ready, cli):
+    with instance(exe, home, "--allow-shell-tabs-here") as (p, _, ready, cli):
         wait_for(p, lambda: session.read_bytes() != original, seconds=7)
         backup, = config.glob("recovery-*")
         assert (backup / "sessions.json").read_bytes() == original
@@ -354,7 +360,7 @@ def measure(exe, process, count, state, seconds):
 
 def load(exe, home, seconds):
     print("   PID Tabs      State   CPU %  RSS MiB", flush=True)
-    with instance(exe, home) as (p, log, ready, cli):
+    with instance(exe, home, "--allow-shell-tabs-here") as (p, log, ready, cli):
         current = 1
         for count in (5, 10, 25, 50):
             for pane in range(current + 1, count + 1):

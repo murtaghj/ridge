@@ -10,8 +10,8 @@ use crate::pane::PaneId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseScope {
     Tab(PaneId),
-    /// A program asked Ridge to run a command in a new shell.
-    RunTab(PaneId),
+    /// A program requested a new shell, optionally with a command.
+    RequestedTab { from: PaneId, run: bool },
     Window,
     /// Quitting Ridge (Cmd+Q, the Dock, logging out).
     App,
@@ -123,14 +123,16 @@ pub fn card_text(card: &ConfirmCard) -> (String, String) {
         }
         return ("Couldn't install the add-on".to_string(), lines.join("\n"));
     }
-    if matches!(card.scope, CloseScope::RunTab(_)) {
-        return ("Run a command outside the agent sandbox?".into(), card.programs.join("\n"));
+    if let CloseScope::RequestedTab { run, .. } = card.scope {
+        let heading = if run { "Run a command outside the agent sandbox?" }
+            else { "Open a new shell outside the agent sandbox?" };
+        return (heading.into(), card.programs.join("\n"));
     }
     let heading = match card.scope {
         CloseScope::Tab(_) => "Close this tab?",
         CloseScope::Window => "Close this window?",
         CloseScope::App => "Quit Ridge?",
-        CloseScope::RunTab(_) | CloseScope::Team(_) | CloseScope::ClaudeAddon | CloseScope::AddonInstalled | CloseScope::AddonFailed | CloseScope::RestoreSessions | CloseScope::History | CloseScope::SessionNotice { .. } => "",
+        CloseScope::RequestedTab { .. } | CloseScope::Team(_) | CloseScope::ClaudeAddon | CloseScope::AddonInstalled | CloseScope::AddonFailed | CloseScope::RestoreSessions | CloseScope::History | CloseScope::SessionNotice { .. } => "",
     };
     let body = match card.programs.as_slice() {
         [] => "A program is still running.".to_string(),
@@ -179,7 +181,7 @@ pub const CARD_SETTLE: std::time::Duration = std::time::Duration::from_millis(35
 pub fn card_response(scope: CloseScope, input: CardInput) -> CardResponse {
     use CardInput::*;
     match scope {
-        CloseScope::RunTab(_) => match input {
+        CloseScope::RequestedTab { .. } => match input {
             ConfirmButton => CardResponse::Confirm,
             Escape | CancelButton | ClickOutside => CardResponse::Cancel,
             Enter => CardResponse::Ignore,
@@ -234,7 +236,8 @@ pub fn cancel_label(scope: CloseScope) -> &'static str {
 /// The confirming button's label.
 pub fn confirm_label(scope: CloseScope) -> &'static str {
     match scope {
-        CloseScope::RunTab(_) => "Run",
+        CloseScope::RequestedTab { run: true, .. } => "Run",
+        CloseScope::RequestedTab { run: false, .. } => "Open",
         CloseScope::App => "Quit",
         CloseScope::ClaudeAddon => "Install",
         CloseScope::SessionNotice { history: true } => "Earlier runs",
@@ -311,7 +314,13 @@ mod tests {
 
     #[test]
     fn a_shell_command_needs_a_click_and_must_fit_without_truncation() {
-        let scope = CloseScope::RunTab(PaneId(4));
+        let empty = CloseScope::RequestedTab { from: PaneId(4), run: false };
+        assert_eq!(confirm_label(empty), "Open");
+        assert_eq!(card_response(empty, CardInput::Enter), CardResponse::Ignore);
+        assert_eq!(card_response(empty, CardInput::Escape), CardResponse::Cancel);
+        assert_eq!(card_response(empty, CardInput::ConfirmButton), CardResponse::Confirm);
+        let scope = CloseScope::RequestedTab { from: PaneId(4), run: true };
+        assert_eq!(confirm_label(scope), "Run");
         assert_eq!(card_response(scope, CardInput::Enter), CardResponse::Ignore);
         assert_eq!(card_response(scope, CardInput::Escape), CardResponse::Cancel);
         assert_eq!(card_response(scope, CardInput::ConfirmButton), CardResponse::Confirm);
