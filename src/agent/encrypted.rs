@@ -634,9 +634,12 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
-        sessions::from_json(&format!(
-            r#"{{"windows":[{{"tabs":[{{"id":7,"cwd":"/tmp","title":"{SECRET}"}}]}}]}}"#
-        ))
+        let snap = sessions::from_value(&serde_json::json!({"windows":[{
+            "tabs":[{"id":7,"cwd":"/tmp","title":SECRET},{"id":8,"name":"Review"}],
+            "teams":{"version":1,"groups":[{"lead":0,"members":[1],"folded":true}]}
+        }]}));
+        assert_eq!(snap.windows[0].teams.len(), 1);
+        snap
     }
 
     fn no_plaintext(dir: &Path) {

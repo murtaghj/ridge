@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::claude_launch::ClaudeLaunch;
+use super::teams::SavedTeam;
 
 /// One agent session in a tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +185,7 @@ pub fn shell_line(args: &[String]) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct WindowSnap {
     pub tabs: Vec<TabSnap>,
+    pub teams: Vec<SavedTeam>,
     pub active: usize,
     /// Where the window was and how big.
     pub frame: Option<WindowFrame>,
@@ -361,7 +363,11 @@ fn to_value(snapshot: &Snapshot) -> Value {
                     tab
                 })
                 .collect();
-            json!({ "active": w.active, "tabs": tabs, "frame": w.frame.map(|f| json!([f.x, f.y, f.w, f.h])) })
+            let mut window = json!({ "active": w.active, "tabs": tabs, "frame": w.frame.map(|f| json!([f.x, f.y, f.w, f.h])) });
+            if !w.teams.is_empty() {
+                window["teams"] = json!({ "version": 1, "groups": w.teams });
+            }
+            window
         })
         .collect();
     json!({ "windows": windows })
@@ -389,13 +395,17 @@ pub(super) fn from_value(value: &Value) -> Snapshot {
     let windows = list
         .iter()
         .filter_map(|w| {
-            let tabs: Vec<TabSnap> = w.get("tabs")?.as_array()?.iter().filter_map(tab).collect();
+            let entries = w.get("tabs")?.as_array()?;
+            let tabs: Vec<TabSnap> = entries.iter().filter_map(tab).collect();
+            // If parsing skipped a tab, every following position could have shifted.
+            let teams = w.get("teams").filter(|_| entries.len() == tabs.len())
+                .and_then(|layout| SavedTeam::read(layout, tabs.len())).unwrap_or_default();
             let active = w.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
             let frame = w.get("frame").and_then(Value::as_array).and_then(|f| {
                 let n = |i: usize| f.get(i).and_then(Value::as_i64);
                 Some(WindowFrame { x: n(0)? as i32, y: n(1)? as i32, w: u32::try_from(n(2)?).ok()?, h: u32::try_from(n(3)?).ok()? })
             });
-            (!tabs.is_empty()).then(|| WindowSnap { active: active.min(tabs.len() - 1), tabs, frame })
+            (!tabs.is_empty()).then(|| WindowSnap { active: active.min(tabs.len() - 1), tabs, frame, teams })
         })
         .collect();
     Snapshot { windows }
@@ -593,7 +603,7 @@ impl Keeper {
     pub(crate) fn only_presentation_changed(&self, current: &Snapshot) -> bool {
         let saved = &self.saved.windows;
         current.windows.len() == saved.len() && current.windows.iter().zip(saved).all(|(a, b)| {
-            a.active == b.active && a.tabs.len() == b.tabs.len() &&
+            a.active == b.active && a.teams == b.teams && a.tabs.len() == b.tabs.len() &&
                 a.tabs.iter().zip(&b.tabs).all(|(new, old)| {
                     let TabSnap { cwd, agent, command, id, title: _, name } = new;
                     cwd == &old.cwd && agent == &old.agent && command == &old.command
@@ -636,10 +646,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn team_layout_survives_history_and_changes_force_a_durable_save() {
+        use crate::{agent::teams::Teams, pane::PaneId};
+        let mut group = Teams::default();
+        group.join(PaneId(21), PaneId(20));
+        let mut snap = two_windows();
+        let ids = [PaneId(20), PaneId(21), PaneId(22)];
+        snap.windows[0].teams = group.snapshot(ids.into_iter());
+        let mut keeper = Keeper::new(snap.clone());
+        keeper.answer();
+        group.toggle_fold(PaneId(20));
+        snap.windows[0].teams = group.snapshot(ids.into_iter());
+        assert!(!keeper.only_presentation_changed(&snap));
+        assert_eq!(from_json(&to_json(&snap)), snap);
+        let history = vec![HistoryEntry { saved_at: 9, snapshot: snap }];
+        assert_eq!(history_from_json(&history_to_json(&history)), history);
+    }
+
+    #[test]
+    fn broken_or_unknown_groups_do_not_hide_tabs_or_change_launch_commands() {
+        let base = json!({"windows":[{"tabs":[{"name":"A"}, {"name":"B"}, {"name":"C"}]}]});
+        let flat = from_value(&base);
+        assert!(to_value(&flat)["windows"][0].get("teams").is_none());
+        for teams in [
+            json!({"version":2,"groups":[{"lead":0,"members":[1]}]}),
+            json!({"version":1,"groups":[{"lead":0,"members":[0]}]}),
+            json!({"version":1,"groups":[{"lead":0,"members":[3]}]}),
+            json!({"version":1,"groups":[{"lead":0,"members":[1,1]}]}),
+            json!({"version":1,"groups":[{"lead":0,"members":[1]}, {"lead":1,"members":[2]}]}),
+            json!({"version":1,"groups":[{"lead":0,"members":"bad"}]}),
+        ] {
+            let mut value = base.clone();
+            value["windows"][0]["teams"] = teams;
+            assert_eq!(from_value(&value), flat);
+        }
+    }
+
+    #[test]
     fn a_tab_is_saved_with_what_it_was_doing() {
         let mut tab = agent_tab(Some("abc"), "/Users/me/ridge");
         tab.title = Some("Fix the login redirect".into());
-        let snapshot = Snapshot { windows: vec![WindowSnap { tabs: vec![tab.clone(), shell("/tmp")], active: 0, frame: None }] };
+        let snapshot = Snapshot { windows: vec![WindowSnap { tabs: vec![tab.clone(), shell("/tmp")], active: 0, ..Default::default() }] };
         assert_eq!(from_json(&to_json(&snapshot)), snapshot, "there and back");
         // Its name in a list: what it was, where, and what it was doing.
         assert_eq!(tab_label(&tab), ("claude — ridge".to_string(), Some("Fix the login redirect".to_string())));
@@ -658,7 +705,7 @@ mod tests {
         let mut tab = agent_tab(Some("abc"), "/Users/me/ridge");
         tab.title = Some("Fix the login redirect".into());
         tab.name = Some("Checkout lead".into());
-        let snapshot = Snapshot { windows: vec![WindowSnap { tabs: vec![tab.clone(), shell("/tmp")], active: 0, frame: None }] };
+        let snapshot = Snapshot { windows: vec![WindowSnap { tabs: vec![tab.clone(), shell("/tmp")], active: 0, ..Default::default() }] };
         let back = from_json(&to_json(&snapshot));
         assert_eq!(back, snapshot, "there and back");
         assert_eq!(back.windows[0].tabs[0].name.as_deref(), Some("Checkout lead"));
@@ -888,7 +935,7 @@ mod tests {
     fn two_windows() -> Snapshot {
         Snapshot {
             windows: vec![
-                WindowSnap { tabs: vec![agent_tab(Some("abc-123"), "/a/ridge"), shell("/a/my app"), agent_tab(None, "/a/api")], active: 2, frame: Some(WindowFrame { x: -1200, y: 40, w: 1800, h: 1100 }) },
+                WindowSnap { tabs: vec![agent_tab(Some("abc-123"), "/a/ridge"), shell("/a/my app"), agent_tab(None, "/a/api")], active: 2, frame: Some(WindowFrame { x: -1200, y: 40, w: 1800, h: 1100 }), ..Default::default() },
                 WindowSnap { tabs: vec![running(&["npm", "run", "dev"]), other("codex")], active: 0, ..Default::default() },
                 WindowSnap { tabs: vec![TabSnap::default()], active: 0, ..Default::default() },
             ],

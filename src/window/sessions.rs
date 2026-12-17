@@ -25,7 +25,8 @@ impl TermWindow {
         let tabs = self.tabs.iter().map(|pane| self.tab_snapshot(pane)).collect();
         let size = self.window.inner_size();
         let frame = self.window.outer_position().ok().map(|at| WindowFrame { x: at.x, y: at.y, w: size.width, h: size.height });
-        WindowSnap { tabs, active: self.tabs.active(), frame }
+        let teams = self.teams.snapshot(self.pane_ids());
+        WindowSnap { tabs, active: self.tabs.active(), frame, teams }
     }
 
     /// The text of each tab whose output has changed since `seen` last
@@ -92,26 +93,27 @@ impl TermWindow {
             }
         }
         let fresh = self.is_fresh().then(|| self.tabs.active_item().id());
-        let mut opened = 0;
+        let mut opened = vec![None; snap.tabs.len()];
         for (n, tab) in snap.tabs.iter().enumerate() {
             match Pane::spawn(self.grid(), app.proxy.clone(), None, tab.cwd.as_deref()) {
                 Ok(pane) => {
                     self.restore_pane(&pane, tab, texts.get(n).and_then(Option::as_deref));
+                    opened[n] = Some(pane.id());
                     self.change_tabs(app, |t| t.insert(t.len(), pane));
-                    opened += 1;
                 },
                 Err(err) => log::error!("could not start the shell: {err}"),
             }
         }
-        if opened == 0 {
-            return;
-        }
+        let Some(active) = opened.get(snap.active).copied().flatten()
+            .or_else(|| opened.iter().flatten().next().copied()) else { return };
         if let Some(i) = fresh.and_then(|id| self.tabs.position(|p| p.id() == id))
             && let Some(pane) = self.change_tabs(app, |t| t.remove(i)) {
                 self.forget(pane.id());
             }
-        let active = snap.active.min(self.tabs.len().saturating_sub(1));
-        self.change_tabs(app, |t| t.select(active));
+        self.teams.restore(&snap.teams, &opened);
+        if let Some(i) = self.tabs.position(|p| p.id() == active) {
+            self.change_tabs(app, |t| t.select(i));
+        }
         self.window.request_redraw();
     }
 }

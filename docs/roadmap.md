@@ -45,8 +45,8 @@ keeps asking (it asks, as an update, since add-on version 4).
 
 ## Rough edges
 
-- Teams: not saved across a restart; dragging a lead leaves its members
-  behind; no split view of a team's terminals.
+- Dragging a team lead leaves its members behind. There is no split view
+  of a team's terminals yet.
 
 - The reopen table has no scrolling; the old "Older" card code is unused.
 - Questions with more than four options go to the tab.

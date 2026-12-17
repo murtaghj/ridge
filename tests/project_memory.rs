@@ -878,7 +878,7 @@ fn resume_requires_matching_snapshot_provider_and_unchanged_project() {
                 windows: vec![WindowSnap {
                     tabs: vec![tab],
                     active: 0,
-                    frame: None,
+                    ..Default::default()
                 }],
             },
         };
@@ -912,7 +912,7 @@ fn resume_requires_matching_snapshot_provider_and_unchanged_project() {
             windows: vec![WindowSnap {
                 tabs,
                 active: 0,
-                frame: None,
+                ..Default::default()
             }],
         },
     };

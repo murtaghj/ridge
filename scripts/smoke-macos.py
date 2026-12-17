@@ -259,6 +259,22 @@ def silent_named_tab(exe, home):
     print("PASS  Needs You shows the name of a silent background tab", flush=True)
 
 
+def team_session(exe, home):
+    """A member opening a tab adds it to the original lead's saved team."""
+    path = home / ".config/ridge/sessions.json"
+    with instance(exe, home, "--allow-shell-tabs-here") as (p, _, ready, cli):
+        cli(1, "tab", "new", "--team", "--name", "Review")
+        wait_for(p, lambda: ready(2))
+        cli(2, "tab", "new", "--team", "--name", "Tests")
+        wait_for(p, lambda: ready(3) and path.exists()
+                 and len(json.loads(path.read_bytes())["windows"][0]["tabs"]) == 3)
+        window = json.loads(path.read_bytes())["windows"][0]
+        group, = window["teams"]["groups"]
+        assert group == {"lead": 0, "members": [1, 2], "folded": False}
+        assert {window["tabs"][i]["name"] for i in group["members"]} == {"Review", "Tests"}
+    print("PASS  Team tabs created through the CLI share one saved lead", flush=True)
+
+
 def quiet_agent(exe, home):
     """An agent can send hooks without writing a single byte to the PTY."""
     with instance(exe, home) as (p, log, ready, cli):
@@ -427,6 +443,7 @@ def main():
         quiet_agent(exe, root / "quiet-agent")
         damaged_inbox(exe, root / "damaged-inbox")
         silent_named_tab(exe, root / "silent-named-tab")
+        team_session(exe, root / "team")
         if args.load:
             load(exe, root / "load", args.seconds)
 

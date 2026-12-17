@@ -600,8 +600,9 @@ team together:
 - The needs-you list keeps a team's rows together under its lead's title.
 
 A team has one lead: a tab a member opens with `--team` joins the same
-team. Teams are not yet saved across a restart, and dragging a lead does
-not bring its members along.
+team. Reopening a saved window or run restores the teams and which ones
+were folded. Reopening a single tab brings it back on its own. Dragging
+a lead still leaves its members behind.
 
 Claude Code learns these from a skill (`~/.claude/skills/ridge/`) that
 the add-on installs and `ridge claude uninstall` removes. A skill of the

@@ -1,22 +1,84 @@
 //! Which tabs were opened by which: an agent that opens tabs for others
 //! to work in leads a team, and its members' tabs go with it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use serde::Deserialize;
 use crate::pane::PaneId;
+
+/// Positions in one saved window, never live pane IDs. Moving a tab or
+/// opening the same snapshot twice cannot link two different windows.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedTeam {
+    lead: usize,
+    members: Vec<usize>,
+    #[serde(default)]
+    folded: bool,
+}
+
+impl SavedTeam {
+    /// A tab belongs to at most one group and cannot be both member and
+    /// lead. A malformed layout leaves the underlying flat tabs intact.
+    pub(super) fn read(value: &serde_json::Value, count: usize) -> Option<Vec<Self>> {
+        if value.get("version")?.as_u64()? != 1 { return None; }
+        let groups = Vec::<Self>::deserialize(value.get("groups")?).ok()?;
+        let mut seen = HashSet::new();
+        for group in &groups {
+            if group.members.is_empty() || std::iter::once(&group.lead).chain(&group.members)
+                .any(|&index| index >= count || !seen.insert(index)) {
+                return None;
+            }
+        }
+        Some(groups)
+    }
+}
 
 #[derive(Default)]
 pub struct Teams {
     /// Each member's lead.
     leads: HashMap<PaneId, PaneId>,
     /// The leads whose teams are folded into their tabs.
-    folded: std::collections::HashSet<PaneId>,
+    folded: HashSet<PaneId>,
     /// Each team's colour number, by its lead, and the next to give out.
     hues: HashMap<PaneId, u8>,
     next_hue: u8,
 }
 
 impl Teams {
+    pub(crate) fn snapshot(&self, order: impl Iterator<Item = PaneId>) -> Vec<SavedTeam> {
+        if self.leads.is_empty() { return Vec::new(); }
+        let mut groups: HashMap<PaneId, Vec<usize>> = HashMap::new();
+        let mut positions = HashMap::new();
+        for (index, id) in order.enumerate() {
+            positions.insert(id, index);
+            if let Some(lead) = self.lead_of(id) {
+                groups.entry(lead).or_default().push(index);
+            }
+        }
+        let mut saved: Vec<_> = groups.into_iter().filter_map(|(id, members)| {
+            Some(SavedTeam { lead: *positions.get(&id)?, members, folded: self.is_folded(id) })
+        }).collect();
+        saved.sort_unstable_by_key(|group| group.lead);
+        saved
+    }
+
+    /// Keep gaps when a shell fails to start. Never substitute another
+    /// tab for a missing lead or attach a member to an existing window tab.
+    pub(crate) fn restore(&mut self, groups: &[SavedTeam], opened: &[Option<PaneId>]) {
+        let pane = |i: usize| opened.get(i).copied().flatten();
+        for group in groups {
+            let Some(lead) = pane(group.lead) else { continue };
+            for &index in &group.members {
+                if let Some(member) = pane(index) {
+                    self.join(member, lead);
+                }
+            }
+            if group.folded {
+                self.toggle_fold(lead);
+            }
+        }
+    }
+
     /// `member` was opened by `by` to work with it.
     pub fn join(&mut self, member: PaneId, by: PaneId) {
         // One lead a team: a member's own tabs join its lead.
@@ -110,6 +172,37 @@ impl Teams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_rebinds_nonadjacent_members_and_folded_teams_to_new_panes() {
+        let mut original = Teams::default();
+        original.join(PaneId(9), PaneId(4));
+        original.join(PaneId(8), PaneId(9));
+        original.join(PaneId(12), PaneId(7));
+        original.toggle_fold(PaneId(4));
+        let saved = original.snapshot([8, 7, 4, 12, 9].into_iter().map(PaneId));
+        let mut restored = Teams::default();
+        let opened = [80, 81, 82, 83, 84].map(|n| Some(PaneId(n)));
+        restored.restore(&saved, &opened);
+        assert_eq!(restored.members(PaneId(82)), vec![PaneId(80), PaneId(84)]);
+        assert!(restored.is_hidden(PaneId(80)));
+        assert_eq!(restored.lead_of(PaneId(83)), Some(PaneId(81)));
+        assert!(!restored.is_hidden(PaneId(83)));
+        assert_eq!(restored.snapshot(opened.into_iter().flatten()), saved);
+        restored.show(PaneId(84));
+        assert!(!restored.is_hidden(PaneId(80)));
+    }
+
+    #[test]
+    fn failed_spawns_do_not_shift_members_onto_other_teams() {
+        let saved = [SavedTeam { lead: 1, members: vec![0, 2], folded: true }];
+        let mut restored = Teams::default();
+        restored.restore(&saved, &[Some(PaneId(8)), None, Some(PaneId(9))]);
+        assert!(restored.leads.is_empty());
+        restored.restore(&saved, &[None, Some(PaneId(13)), Some(PaneId(14))]);
+        assert_eq!(restored.members(PaneId(13)), vec![PaneId(14)]);
+        assert!(restored.is_hidden(PaneId(14)));
+    }
 
     #[test]
     fn tabs_opened_for_a_team_follow_one_lead() {

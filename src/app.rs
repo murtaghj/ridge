@@ -773,7 +773,7 @@ impl App {
                         // One tab alone, into the window the table was in.
                         let saved = self.history.get(run).and_then(|e| e.snapshot.windows.get(window)).and_then(|w| w.tabs.get(tab)).cloned();
                         if let (Some(saved), Some(target)) = (saved, self.windows.get_mut(&from)) {
-                            let alone = sessions::WindowSnap { tabs: vec![saved], active: 0, frame: None };
+                            let alone = sessions::WindowSnap { tabs: vec![saved], active: 0, ..Default::default() };
                             target.restore(&alone, &[None], &mut self.ctx);
                         }
                     },
