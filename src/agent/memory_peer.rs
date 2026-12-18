@@ -7,7 +7,9 @@ use std::{os::unix::net::UnixStream, path::PathBuf};
 pub struct Peer {
     pid: i32,
     start: (u64, u64),
-    cwd: PathBuf,
+    // Only project lookups require a readable and unchanged directory.
+    // Ordinary hooks can outlive a worktree they started in.
+    cwd: Option<PathBuf>,
 }
 
 #[cfg(target_os = "macos")]
@@ -101,7 +103,7 @@ impl Peer {
         Some(Self {
             pid,
             start: identity(pid)?.1,
-            cwd: crate::procinfo::process_cwd(pid)?,
+            cwd: crate::procinfo::process_cwd(pid),
         })
     }
 
@@ -130,21 +132,51 @@ impl Peer {
     /// Codex relay messages originate in Ridge itself. A foreground
     /// process's name and argv are not proof of its executable.
     pub(crate) fn is_ridge(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let expected = std::env::current_exe().and_then(std::fs::metadata);
-        let actual = executable(self.pid).and_then(|path| path.metadata().ok());
-        matches!((expected, actual), (Ok(a), Some(b))
-            if (a.dev(), a.ino()) == (b.dev(), b.ino())
-                && identity(self.pid).is_some_and(|(_, start)| start == self.start))
+        let Some(actual) = executable(self.pid).and_then(|path| path.metadata().ok()) else {
+            return false;
+        };
+        crate::procinfo::ridge_path().is_some_and(|path| matches_ridge(path, &actual))
+            && identity(self.pid).is_some_and(|(_, start)| start == self.start)
     }
 
     pub(crate) fn project(&self, foreground: i32) -> Option<Project> {
-        if !self.belongs_to(foreground) || crate::procinfo::process_cwd(self.pid)? != self.cwd {
+        let cwd = self.cwd.as_deref()?;
+        if !self.belongs_to(foreground) || crate::procinfo::process_cwd(self.pid)? != cwd {
             return None;
         }
-        let project = Project::at(&self.cwd)?;
+        let project = Project::at(cwd)?;
         (Project::at(&crate::procinfo::process_cwd(foreground)?)? == project).then_some(project)
     }
+}
+
+fn matches_ridge(path: &std::path::Path, actual: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let same = |file: &std::fs::Metadata| (file.dev(), file.ino()) == (actual.dev(), actual.ino());
+    #[cfg(target_os = "linux")]
+    {
+        // Existing relays can still be running the old inode. New CLI
+        // invocations must match the installed file at the captured path.
+        let Ok(running) = std::fs::metadata("/proc/self/exe") else {
+            return false;
+        };
+        if same(&running) {
+            return true;
+        }
+        // A build with umask 002 can be writable by the user's group.
+        // Do not accept a new owner, a different writable group or a
+        // world-writable replacement.
+        // SAFETY: getegid takes no arguments and cannot fail.
+        let group = unsafe { libc::getegid() };
+        if actual.uid() != running.uid()
+            || actual.mode() & 0o002 != 0
+            || (actual.mode() & 0o020 != 0 && (actual.gid() != group || running.gid() != group))
+            || path.canonicalize().as_deref().ok() != Some(path)
+        {
+            return false;
+        }
+    }
+    path.symlink_metadata()
+        .is_ok_and(|file| file.is_file() && same(&file))
 }
 
 #[cfg(target_os = "linux")]
@@ -158,13 +190,17 @@ fn executable(pid: i32) -> Option<PathBuf> {
     let mut buf = [0u8; 4096];
     // SAFETY: proc_pidpath writes at most the supplied buffer length.
     let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    if n <= 0 { return None; }
+    if n <= 0 {
+        return None;
+    }
     let path = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn executable(_: i32) -> Option<PathBuf> { None }
+fn executable(_: i32) -> Option<PathBuf> {
+    None
+}
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
@@ -175,6 +211,34 @@ mod tests {
         os::unix::net::UnixListener,
         process::Command,
     };
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_upgrade_keeps_the_running_relay_and_accepts_only_the_installed_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ridge");
+        let next = tmp.path().join("next");
+        fs::write(&path, "old build").unwrap();
+        fs::write(&next, "new build").unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(tmp.path().join("another"), "unrelated").unwrap();
+        let running = fs::metadata("/proc/self/exe").unwrap();
+        let new = fs::metadata(&next).unwrap();
+        assert!(!matches_ridge(&path, &new));
+        fs::rename(&next, &path).unwrap();
+        assert!(matches_ridge(&path, &running));
+        assert!(matches_ridge(&path, &new));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches_ridge(&path, &fs::metadata(&path).unwrap()));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!matches_ridge(&path, &fs::metadata(&path).unwrap()));
+        let other = fs::metadata(tmp.path().join("another")).unwrap();
+        assert!(!matches_ridge(&path, &other));
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("another"), &path).unwrap();
+        assert!(!matches_ridge(&path, &other));
+    }
+
     #[test]
     fn the_connecting_process_must_stay_in_the_foreground_project() {
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
@@ -205,12 +269,22 @@ s.recv(1)
         let peer = Peer::from_stream(&stream).unwrap();
         assert!(!peer.is_ridge());
         let pid = std::process::id() as i32;
-        let mut same = Peer { pid, start: identity(pid).unwrap().1, cwd: root.clone() };
+        let mut same = Peer {
+            pid,
+            start: identity(pid).unwrap().1,
+            cwd: Some(root.clone()),
+        };
         assert!(same.is_ridge());
         same.start.1 += 1;
         assert!(!same.is_ridge());
         let fg = child.id() as i32;
         assert_eq!(peer.project(fg), Some(Project::at(&root).unwrap()));
+        let no_cwd = Peer {
+            cwd: None,
+            ..peer.clone()
+        };
+        assert!(no_cwd.belongs_to(fg));
+        assert_eq!(no_cwd.project(fg), None);
         assert_eq!(peer.project(fg + 100000), None);
         let mut stale = peer.clone();
         stale.start.1 += 1;
@@ -221,5 +295,27 @@ s.recv(1)
         drop(stream);
         assert!(child.wait().unwrap().success());
         assert_eq!(peer.project(fg), None);
+    }
+
+    #[test]
+    fn removing_the_hook_directory_only_disables_project_lookup() {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let cwd = tmp.path().join("removed");
+        fs::create_dir(&cwd).unwrap();
+        let socket = tmp.path().join("test.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut child = Command::new("python3")
+            .args(["-I", "-c", "import os,socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1]); s.recv(1)"])
+            .arg(&socket)
+            .current_dir(&cwd)
+            .spawn().unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        fs::remove_dir(&cwd).unwrap();
+        let peer = Peer::from_stream(&stream).unwrap();
+        let foreground = child.id() as i32;
+        assert!(peer.belongs_to(foreground));
+        assert_eq!(peer.project(foreground), None);
+        drop(stream);
+        assert!(child.wait().unwrap().success());
     }
 }

@@ -106,7 +106,7 @@ fn pane_env(id: PaneId) -> std::collections::HashMap<String, String> {
     if let Some(socket) = crate::hook_server::active() {
         env.extend(crate::hook_server::pane_env(socket, id));
         // `ridge notify` and friends, by name.
-        if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent).and_then(std::path::Path::to_str) {
+        if let Some(dir) = crate::procinfo::ridge_path().and_then(std::path::Path::parent).and_then(std::path::Path::to_str) {
             let path = std::env::var("PATH").ok();
             let path = crate::agent::command::path_with(path.as_deref(), dir);
             env.insert("PATH".to_string(), path);

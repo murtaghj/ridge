@@ -2094,17 +2094,7 @@ impl TermWindow {
             || self.find.is_some() || !self.drag.is_idle() { return; }
         while let Some((id, tab)) = self.requested_tabs.front() {
             if self.tabs.position(|p| p.id() == *id).is_some() {
-                let mut programs = vec![format!("Folder     {}", tab.cwd.display())];
-                if let Some(name) = &tab.name {
-                    programs.push(format!("Tab name     {name}"));
-                }
-                if let Some(command) = &tab.command {
-                    programs.push(format!("Command     {command}"));
-                }
-                self.open_card(ConfirmCard {
-                    scope: CloseScope::RequestedTab { from: *id, run: tab.command.is_some() },
-                    programs,
-                });
+                self.open_card(crate::chrome::confirm::requested_tab_card(*id, tab));
                 return;
             }
             self.requested_tabs.pop_front();

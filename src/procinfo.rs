@@ -4,6 +4,16 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Capture this before listening for clients. Linux can append " (deleted)"
+/// to current_exe() after a rebuild. New panes must still be given the
+/// original installation path, not the kernel's diagnostic name.
+#[cfg(unix)]
+pub(crate) fn ridge_path() -> Option<&'static Path> {
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| std::env::current_exe().and_then(|p| p.canonicalize()).ok())
+        .as_deref()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForegroundInfo {
     pub pid: i32,

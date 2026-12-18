@@ -55,7 +55,7 @@ fn launcher_files(home: &Path) -> Option<tempfile::TempDir> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(base)
         .ok()?;
-    symlink(env::current_exe().ok()?, dir.path().join("codex")).ok()?;
+    symlink(crate::procinfo::ridge_path()?, dir.path().join("codex")).ok()?;
     fs::File::create_new(dir.path().join(".zshenv"))
         .ok()?
         .write_all(ZSH_START.as_bytes())
@@ -70,7 +70,7 @@ fn launcher_path(dir: &Path) -> Option<&str> {
     if !meta.is_dir()
         || meta.mode() & 0o777 != 0o700
         || dir.canonicalize().ok()? != dir
-        || fs::read_link(dir.join("codex")).ok()? != env::current_exe().ok()?
+        || fs::read_link(dir.join("codex")).ok()? != crate::procinfo::ridge_path()?
         || fs::read_dir(dir).ok()?.take(3).count() != 2
     {
         return None;

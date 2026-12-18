@@ -48,6 +48,20 @@ impl CloseScope {
     }
 }
 
+pub fn requested_tab_card(from: PaneId, tab: &crate::agent::command::NewTab) -> ConfirmCard {
+    let mut programs = vec![format!("Folder     {}", tab.cwd.display())];
+    if tab.team {
+        programs.push("Joins the requesting tab’s team".into());
+    }
+    if let Some(name) = &tab.name {
+        programs.push(format!("Tab name     {name}"));
+    }
+    if let Some(command) = &tab.command {
+        programs.push(format!("Command     {command}"));
+    }
+    ConfirmCard { scope: CloseScope::RequestedTab { from, run: tab.command.is_some() }, programs }
+}
+
 pub fn share_card(lead: PaneId, count: usize) -> ConfirmCard {
     ConfirmCard {
         scope: CloseScope::ShareTeam(lead),
@@ -334,6 +348,20 @@ pub fn command_view(card: &ConfirmCard, window: LogicalSize<f32>, cache: &crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_shows_team_membership_for_both_shells_and_commands() {
+        for command in [None, Some("cargo test".to_owned())] {
+            let mut tab = crate::agent::command::NewTab {
+                cwd: "/tmp".into(), name: Some("Review".into()), team: true, command,
+            };
+            let card = requested_tab_card(PaneId(2), &tab);
+            assert!(card_text(&card).1.contains("Joins the requesting tab’s team"));
+            assert_eq!(confirm_label(card.scope), if tab.command.is_some() { "Run" } else { "Open" });
+            tab.team = false;
+            assert!(!card_text(&requested_tab_card(PaneId(2), &tab)).1.contains("team"));
+        }
+    }
 
     #[test]
     fn only_an_explicit_click_can_share_a_fully_visible_team_card() {

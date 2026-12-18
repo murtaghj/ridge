@@ -24,6 +24,10 @@ pub const TOO_LONG: &str = "the answer was too long to deliver";
 
 /// How long either end waits on the other.
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
+// A sender has to stay alive for the listener's process checks. Give
+// queued one-shot calls room behind stalled clients, within Claude's 5s
+// hook deadline. Keep each individual socket read bounded at 500ms.
+const VERDICT_WAIT: Duration = Duration::from_secs(2);
 
 // A lone NAK cannot be a provider answer or a memory response. Keep EOF
 // for accepted one-way reports and dismissed questions, including older
@@ -88,6 +92,7 @@ impl HookServer {
 
     /// Listen on an unused path and hand each report to its pane.
     pub fn start(path: PathBuf, proxy: EventProxy) -> io::Result<HookServer> {
+        let _ = crate::procinfo::ridge_path();
         let sources = proxy.sources.clone();
         Self::listen(path, proxy, move |pane| sources.foreground(pane), Peer::is_ridge)
     }
@@ -284,7 +289,7 @@ pub(crate) fn awareness_request(socket: &Path, pane: &str, query: Query) -> Resu
         return Err(Problem::Unavailable);
     }
     let body = format!("{}{}", awareness::PREFIX, query.key());
-    let reply = ask_script(socket, pane, &body, IO_TIMEOUT).map_err(|e| {
+    let reply = ask_script(socket, pane, &body, VERDICT_WAIT).map_err(|e| {
         if e.kind() == io::ErrorKind::PermissionDenied { Problem::Rejected } else { Problem::Unavailable }
     })?.ok_or(Problem::Unavailable)?;
     Report::decode(&reply, query)
@@ -296,7 +301,7 @@ pub(crate) fn awareness_request(socket: &Path, pane: &str, query: Query) -> Resu
 pub(crate) const MEMORY_BUSY: &str = "memory-v1 busy";
 
 fn retry_memory(mut read: impl FnMut(Duration) -> Option<String>) -> Option<String> {
-    let deadline = std::time::Instant::now() + Duration::from_millis(750);
+    let deadline = std::time::Instant::now() + VERDICT_WAIT;
     for delay in [5, 10, 20, 40, 80, 0] {
         let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
         let reply = read(remaining)?;
@@ -336,7 +341,7 @@ pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
     stream.write_all(message.as_bytes())?;
     // A one-shot client must remain alive until the server has verified it.
     stream.shutdown(std::net::Shutdown::Write)?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_read_timeout(Some(VERDICT_WAIT))?;
     let mut reply = [0];
     match stream.read(&mut reply)? {
         0 => Ok(()),
@@ -396,7 +401,7 @@ pub fn pane_env(socket: &Path, pane: PaneId) -> Vec<(String, String)> {
         ("RIDGE_MEMORY_V1".to_string(), socket.to_string_lossy().into_owned()),
         ("RIDGE_AWARENESS_V1".to_string(), socket.to_string_lossy().into_owned()),
     ];
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = crate::procinfo::ridge_path() {
         env.push(("RIDGE_BIN".to_string(), exe.to_string_lossy().into_owned()));
     }
     env
@@ -423,6 +428,19 @@ mod tests {
         let path = home.path().join("unidentified.sock");
         let _listener = UnixListener::bind(&path).unwrap();
         assert_eq!(send(&path, "1", "{}").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_report_waits_for_verification_behind_two_idle_connections() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let (proxy, rx) = EventProxy::channel();
+        let server = HookServer::start_headless(HookServer::path_in(home.path()), proxy).unwrap();
+        let _first = UnixStream::connect(server.path()).unwrap();
+        let _second = UnixStream::connect(server.path()).unwrap();
+        send(server.path(), "1", r#"{"hook_event_name":"Stop"}"#).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)),
+            Ok(crate::events::UserEvent::Pane { id: PaneId(1), event: PaneEvent::Hook(..) })));
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
