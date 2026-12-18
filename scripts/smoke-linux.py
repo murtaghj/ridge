@@ -17,6 +17,7 @@ import time
 SHELL = r"""#!/bin/bash
 set -eu
 if [[ "$RIDGE_PANE" == 1 ]]; then
+    while [[ ! -f ready ]]; do sleep 0.05; done
     "$RIDGE_BIN" whoami --json > before
     while [[ ! -f replaced ]]; do sleep 0.05; done
     "$RIDGE_BIN" whoami --json > after
@@ -38,23 +39,33 @@ def run(source, home):
     shell.write_text(SHELL)
     shell.chmod(0o700)
     env = {k: os.environ[k] for k in ("DISPLAY", "XAUTHORITY", "VK_DRIVER_FILES") if k in os.environ}
-    env.update(HOME=str(home), SHELL=str(shell), PATH="/usr/bin:/bin",
+    env.update(HOME=str(home), SHELL=str(shell), PATH="/usr/bin:/bin", RUST_LOG="ridge=info",
                XDG_RUNTIME_DIR=str(home), RIDGE_UPDATE_CHECKS="0", LANG="C.UTF-8")
-    process = subprocess.Popen([exe, "--allow-shell-tabs-here"], cwd=home, env=env,
-                               stdin=subprocess.DEVNULL)
+    log = home / "app.log"
+    with log.open("w") as output:
+        process = subprocess.Popen([exe, "--allow-shell-tabs-here"], cwd=home, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+
+    def wait_for(name, ready):
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            if ready():
+                return
+            if process.poll() is not None:
+                raise RuntimeError(f"Ridge exited while waiting for {name}\n{log.read_text()}")
+            time.sleep(0.05)
+        raise TimeoutError(f"{name}\n{log.read_text()}")
 
     def report(name):
         file = home / name
-        until = time.monotonic() + 30
-        while time.monotonic() < until:
-            if file.exists() and file.read_bytes().endswith(b"\n"):
-                return json.loads(file.read_bytes())
-            if process.poll() is not None:
-                raise RuntimeError(f"Ridge exited while waiting for {name}")
-            time.sleep(0.05)
-        raise TimeoutError(name)
+        wait_for(name, lambda: file.exists() and file.read_bytes().endswith(b"\n"))
+        return json.loads(file.read_bytes())
 
     try:
+        # The PTY can start before the event loop processes queries on a
+        # cold software GPU. Exercise each CLI call exactly once after startup.
+        wait_for("first frame", lambda: "first frame" in log.read_text())
+        (home / "ready").touch()
         before = report("before")
         assert before.get("role") == "solo", before
         (home / "replacement").replace(exe)

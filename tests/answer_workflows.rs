@@ -299,7 +299,7 @@ fn answering_other_returns_only_the_typed_text_to_the_waiting_script() {
     let (proxy, rx) = EventProxy::channel();
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let server = HookServer::start_headless(HookServer::path_in(home.path()), proxy).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ridge"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ridge"))
         .args(["ask", "Where?", "Local", "Staging"])
         .envs(pane_env(server.path(), PANE))
         .stdout(Stdio::piped())
@@ -307,6 +307,12 @@ fn answering_other_returns_only_the_typed_text_to_the_waiting_script() {
         .unwrap();
     let mut status = PaneStatus::default();
     loop {
+        // Allow a cold debug executable to start on a busy runner. This
+        // wait covers process launch only, before the question is shown.
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|err| {
+            let _ = child.kill();
+            panic!("ridge ask did not reach the listener ({err}), child exit {:?}", child.wait());
+        });
         if let UserEvent::Pane {
             id,
             event:
@@ -316,7 +322,7 @@ fn answering_other_returns_only_the_typed_text_to_the_waiting_script() {
                     reply,
                     ..
                 },
-        } = rx.recv_timeout(Duration::from_secs(3)).unwrap()
+        } = event
         {
             assert!(keep && id == PANE);
             status.on_question(Instant::now(), choices);
