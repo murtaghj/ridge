@@ -17,4 +17,5 @@ pub mod render;
 pub mod shell;
 pub mod tabs;
 pub mod theme;
+mod updates;
 pub mod window;

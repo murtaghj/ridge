@@ -27,6 +27,26 @@ Run `ridge --version` to see the installed version. Ridge uses
 such as `v0.2.0`. The first series is a beta. Each tag identifies a tested
 source revision. Builds from `main` may also include unreleased changes.
 
+Open the tab dropdown and choose **Updates** (or press **F1** while the
+dropdown is open). Choose **Check now** to check GitHub or **Release notes**
+to open the release in your browser. On macOS you can also choose
+**Ridge → Check for Updates…**. Run `ridge update check` for a one-off
+check from a shell. Ridge never installs an update or restarts a session.
+
+Daily checks are on by default. Ridge waits at least a minute after
+launch, then checks at most once every 24 hours across windows and
+restarts. A dot on the dropdown arrow means a newer release is available.
+Turn off **Check GitHub daily** to save your preference. For one launch,
+set `RIDGE_UPDATE_CHECKS=0`. Private mode also skips automatic checks.
+You can still check manually in either mode.
+
+Checks request the headers of the public
+[latest release](https://github.com/murtaghj/ridge/releases/latest) over
+HTTPS. GitHub sees the usual network information, including your IP address.
+Ridge sends no session data, credentials, installation ID or installed
+version. Normal runs store the preference, last attempt time and last
+known release tag in `~/.config/ridge/updates.json`.
+
 For a source build, fetch tags with `git fetch origin --tags`, check out
 the desired version with `git switch --detach v0.2.0` (substitute the tag
 you want), then follow the build instructions below. Finish running jobs

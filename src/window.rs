@@ -104,6 +104,7 @@ fn open_target(target: &str) {
 
 pub struct AppCtx {
     pub proxy: EventProxy,
+    pub(crate) updates: crate::updates::Updates,
     pub theme: Theme,
     pub inbox: crate::agent::inbox::Inbox,
     pub last_look: crate::chrome::needs_you::LastLook,
@@ -124,6 +125,7 @@ impl AppCtx {
     pub fn new(proxy: EventProxy, fonts_loading: JoinHandle<FontSystem>, inbox: crate::agent::inbox::Inbox) -> AppCtx {
         AppCtx {
             proxy,
+            updates: Default::default(),
             theme: Theme::dark(),
             inbox,
             last_look: Default::default(),
@@ -1157,6 +1159,10 @@ impl TermWindow {
         }
     }
 
+    pub(crate) fn refresh_updates(&self) {
+        self.window.request_redraw();
+    }
+
     fn refresh_tab_search(&mut self, app: &AppCtx) {
         let Some(menu) = self.tab_search.as_mut() else { return };
         let tabs = self.tabs.iter().map(|pane| {
@@ -1195,6 +1201,7 @@ impl TermWindow {
 
     fn paste_tab_search(&mut self, app: &mut AppCtx) {
         if let Some(menu) = self.tab_search.as_mut()
+            && menu.update_page.is_none()
             && let Some(text) = app.clipboard().and_then(|c| c.get_text().ok()) {
             menu.type_text(text.lines().next().unwrap_or_default());
             self.window.request_redraw();
@@ -1205,6 +1212,9 @@ impl TermWindow {
     fn tab_search_input(&mut self, event: &WindowEvent, app: &mut AppCtx) -> Option<WindowOutcome> {
         self.tab_search.as_ref()?;
         let size: LogicalSize<f32> = self.window.inner_size().to_logical(self.scale as f64);
+        if self.tab_search.as_ref()?.update_page.is_some() {
+            return self.update_page_input(event, size, app);
+        }
         let mut pick = None;
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
@@ -1218,6 +1228,7 @@ impl TermWindow {
                 match event.logical_key {
                     Key::Named(NamedKey::Escape) => self.tab_search = None,
                     Key::Named(NamedKey::Enter) => pick = menu.picked(),
+                    Key::Named(NamedKey::F1) => menu.update_page = Some(Default::default()),
                     Key::Named(NamedKey::Tab) if !event.repeat => {
                         menu.set_scope(menu.scope.other(), size.height);
                         self.list_wheel = 0.0;
@@ -1252,6 +1263,7 @@ impl TermWindow {
                 let menu = self.tab_search.as_mut()?;
                 let layout = menu.layout(size, anchor);
                 match menu.click(&layout, point, *state == ElementState::Pressed) {
+                    Some(SearchAction::Updates) => menu.update_page = Some(Default::default()),
                     Some(SearchAction::Clear) => menu.clear(),
                     Some(SearchAction::Filter(scope)) => {
                         menu.set_scope(scope, size.height);
@@ -1274,6 +1286,45 @@ impl TermWindow {
         if let Some(id) = pick {
             self.tab_search = None;
             self.select_pane(id, app);
+        }
+        self.window.request_redraw();
+        Some(WindowOutcome::Nothing)
+    }
+
+    fn update_page_input(&mut self, event: &WindowEvent, size: LogicalSize<f32>, app: &mut AppCtx) -> Option<WindowOutcome> {
+        use crate::chrome::updates::{Action as Update, Layout};
+        let action = match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Released {
+                    if self.swallow_release == Some(event.physical_key) { self.swallow_release = None; }
+                    return Some(WindowOutcome::Nothing);
+                }
+                self.swallow_release = Some(event.physical_key);
+                if event.repeat { return Some(WindowOutcome::Nothing); }
+                let page = self.tab_search.as_mut()?.update_page.as_mut()?;
+                page.key(&event.logical_key, self.mods.shift_key(), app.updates.can_schedule())
+            }
+            WindowEvent::CursorMoved {position,..} => {
+                self.mouse.pos = (position.x, position.y);
+                return Some(WindowOutcome::Nothing);
+            }
+            WindowEvent::MouseInput {state, button:MouseButton::Left,..} => {
+                let point = self.pointer();
+                let anchor = self.strip_layout().search.right();
+                let menu = self.tab_search.as_mut()?;
+                let layout = Layout::new(menu.layout(size,anchor).panel);
+                menu.update_page.as_mut()?.click(&layout, point, *state == ElementState::Pressed)
+            }
+            WindowEvent::MouseInput { .. } | WindowEvent::Ime(_) | WindowEvent::DroppedFile(_) | WindowEvent::MouseWheel { .. } => None,
+            _ => return None,
+        };
+        match action {
+            Some(Update::Close) => self.tab_search = None,
+            Some(Update::Back) => self.tab_search.as_mut()?.update_page = None,
+            Some(Update::Check) => app.updates.check(app.proxy.clone(), true),
+            Some(Update::Toggle) => app.updates.toggle(),
+            Some(Update::Notes) => open_target(&app.updates.notes_url()),
+            None => {}
         }
         self.window.request_redraw();
         Some(WindowOutcome::Nothing)
@@ -1777,6 +1828,13 @@ impl TermWindow {
             Action::JumpToWaiting => return WindowOutcome::JumpNext,
             Action::TakeBackApprovals => return WindowOutcome::TakeBackAll,
             Action::SearchTabs => self.toggle_tab_search(app),
+            Action::CheckUpdates => {
+                self.toggle_tab_search(app);
+                if let Some(menu) = &mut self.tab_search {
+                    menu.update_page = Some(Default::default());
+                    app.updates.check(app.proxy.clone(), true);
+                }
+            }
             Action::NextTab => self.change_tabs(app, Tabs::next),
             Action::PrevTab => self.change_tabs(app, Tabs::prev),
             Action::SelectTab(8) => self.change_tabs(app, Tabs::select_last),
@@ -1929,6 +1987,10 @@ impl TermWindow {
     /// first. The list handles Paste and gives way to other menu actions.
     pub fn menu_action(&mut self, action: Action, app: &mut AppCtx) -> WindowOutcome {
         if self.confirm.is_some() || !self.drag.is_idle() {
+            return WindowOutcome::Nothing;
+        }
+        if action == Action::CheckUpdates && self.needs_you.as_ref().is_some_and(|menu|
+            menu.editor.is_some() || menu.review.is_some() || menu.typing().is_some()) {
             return WindowOutcome::Nothing;
         }
         if action == Action::Find && self.needs_you.is_some() {

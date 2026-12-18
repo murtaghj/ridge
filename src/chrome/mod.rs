@@ -13,6 +13,7 @@ pub mod popup;
 pub mod slide;
 pub mod strip;
 pub mod tab_search;
+pub(crate) mod updates;
 pub mod tip;
 
 use winit::event::MouseScrollDelta;
