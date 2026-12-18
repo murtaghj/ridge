@@ -1,8 +1,8 @@
 # Ridge
 
 A terminal for running coding agents. Start Claude Code and Codex in separate
-tabs, then open **Needs You** to see which sessions are waiting, which have
-finished and which need another look. Answer a question there or jump to
+tabs, then open **Needs You** to see which sessions are working, which have
+ended a turn and which need your input. Answer a question there or jump to
 the terminal to review a command.
 
 ![Ridge showing Codex and Claude Code requests side by side, a finished task and a working session](docs/screenshots/needs-you.png)
@@ -24,7 +24,7 @@ cd ridge
 
 Run `ridge --version` to see the installed version. Ridge uses
 [Semantic Versioning](https://semver.org/). Release tags have a `v` prefix,
-such as `v0.2.0`. The first series is a beta. Each tag identifies a tested
+such as `v0.3.0`. The first series is a beta. Each tag identifies a tested
 source revision. Builds from `main` may also include unreleased changes.
 
 Open the tab dropdown and choose **Updates** (or press **F1** while the
@@ -48,14 +48,26 @@ version. Normal runs store the preference, last attempt time and last
 known release tag in `~/.config/ridge/updates.json`.
 
 For a source build, fetch tags with `git fetch origin --tags`, check out
-the desired version with `git switch --detach v0.2.0` (substitute the tag
+the desired version with `git switch --detach v0.3.0` (substitute the tag
 you want), then follow the build instructions below. Finish running jobs
 and quit Ridge before replacing the app. Reopening a tab can resume a
 conversation, but it cannot keep a live process running across a restart.
 
-After updating to v0.2.0, accept the Claude Code add-on update in Ridge
-or run `ridge claude install` in a Ridge tab. Start a fresh Claude Code
-or integrated Codex conversation to pick up the project memory guidance.
+### Upgrading from v0.2.0
+
+- Accept the Claude Code add-on update to version 10 or run
+  `ridge claude install` from a new Ridge tab. Start fresh conversations
+  to pick up the [read-only status API](#read-only-agent-api-v1) guidance
+  and the integrated Codex tool. Run `ridge doctor` to check your setup.
+- **Scripts that open tabs now need a click**, even for an empty shell.
+  For trusted automation opening empty shells in one folder, see
+  [the launch option and its scope](#the-ridge-command). Commands always
+  require review. Check the exit status when reporting from pipelines
+  and background jobs. Ridge rejects calls outside the foreground process tree.
+- The Codex app server no longer passes Ridge's socket settings to child
+  commands. Use the integrated tools for status and project memory.
+- Ridge checks GitHub daily unless you opt out in **Updates**. Updating
+  the application itself is still manual.
 
 See [Making a release](docs/releases.md) for the version and tagging process.
 
