@@ -26,7 +26,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev libssl-dev fonts-noto-color-emoji
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev libssl-dev fonts-noto-color-emoji xvfb xauth mesa-vulkan-drivers
+      - name: Check the minimum Rust version
+        if: runner.os == 'Linux'
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --no-self-update
+          cargo +1.91.0 check --locked --all-targets
       - name: Use stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -38,5 +43,8 @@ jobs:
           cargo test --locked --no-fail-fast
           cargo build --locked --bin ridge
           python3 scripts/smoke-storage.py target/debug/ridge
+      - name: Check running tabs across a Linux executable replacement
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python3 scripts/smoke-linux.py target/debug/ridge
       - name: Check all targets with Clippy
         run: cargo clippy --locked --all-targets -- -D warnings

@@ -568,7 +568,11 @@ def main():
         quiet_agent(exe, root / "quiet-agent")
         damaged_inbox(exe, root / "damaged-inbox")
         silent_named_tab(exe, root / "silent-named-tab")
-        team_session(exe, root / "team")
+        # Launch through a symlink, as with a command in ~/bin. Status
+        # requests from the installed binary must still authenticate.
+        link = root / "ridge"
+        link.symlink_to(exe)
+        team_session(link, root / "team")
         shared_checkout(exe, root / "shared")
         if args.claude:
             claude_status(exe, root / "claude")

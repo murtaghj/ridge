@@ -6,6 +6,7 @@ repository = "https://github.com/murtaghj/ridge"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 edition = "2024"
+rust-version = "1.91"
 
 [dependencies]
 # Claude Code hook reports are JSON, and so is its settings file (key order

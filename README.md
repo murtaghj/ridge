@@ -12,7 +12,7 @@ the terminal to review a command.
 ## Build and run
 
 Ridge is in beta. macOS is the primary platform. Linux support is experimental.
-You need [stable Rust](https://rustup.rs/) and Git. The agents are optional.
+You need [Rust 1.91 or newer](https://rustup.rs/) and Git. The agents are optional.
 Install and sign in to each agent CLI separately if you want to use it.
 
 ```sh
@@ -71,6 +71,10 @@ conversation, but it cannot keep a live process running across a restart.
 
 See [Making a release](docs/releases.md) for the version and tagging process.
 
+The update checker's TLS library builds native code with the C compiler
+installed below. On targets where AWS-LC needs its CMake build, also install
+CMake and a C++ compiler.
+
 ### macOS
 
 Install the Xcode Command Line Tools if needed. To build the app with
@@ -92,6 +96,12 @@ cargo run --locked --release
 ```
 
 Ridge runs on Wayland and X11 and needs a GPU driver with Vulkan or OpenGL.
+
+If you replace the Linux binary while Ridge is open, keep the same owner
+and install it at the same resolved path. Open windows reject a replacement
+that anyone can write to. Group write access is accepted only when both
+files belong to your primary group. Restart Ridge after changing the
+installation path or owner.
 
 ## Try it with two agents
 
@@ -604,7 +614,7 @@ in the same foreground script, as shown below.
 | `ridge tab name "API agent"` | Names the tab it runs in; with no name, the tab goes back to its own. `ridge tab new --name "…"` names a new one |
 | `ridge tab new` | Asks you to open an empty shell. Check the folder and click **Open**. |
 | `ridge tab new --dir ~/app -- npm run dev` | Asks you to run the command in a new tab in that folder. You must click **Run** to start it outside the agent sandbox. |
-| `ridge tab new --team -- claude "Write the tests"` | The same, joined to the team of the tab that opened it |
+| `ridge tab new --team -- claude "Write the tests"` | The card shows that the new tab will join the requesting tab’s team. Adding it ends any existing team status sharing. |
 
 For trusted scripts that open multiple empty tabs, launch Ridge from the
 project folder with `ridge --allow-shell-tabs-here`. This lets any program in

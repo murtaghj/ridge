@@ -17,6 +17,20 @@ scratch socket before each CLI call. It never needs live agents, personal
 sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
+The macOS team check launches Ridge through a symlink and verifies status
+and privacy across tabs. On Linux, run the following with Xvfb, xauth and
+a Vulkan driver such as Mesa's software driver installed.
+
+```sh
+cargo build --locked --bin ridge
+xvfb-run -a python3 scripts/smoke-linux.py target/debug/ridge
+```
+
+This opens a temporary Ridge window and replaces a disposable copy of the
+executable while the first tab is running. The existing tab and a new team
+member must both be able to read their own status. A separate copy at a
+different path must be refused.
+
 ## Check teams and shared checkouts
 
 1. In a disposable profile, open a shell and run `ridge tab new --team

@@ -55,7 +55,8 @@ class LocalModel(BaseHTTPRequestHandler):
         if main and not tools and mode not in ("resume", "reply"):
             tools.append(mode)
             if status_test:
-                namespace = next(t for t in data["tools"] if "ridge_status_v1" in t.get("name", ""))
+                namespace = next((t for t in data["tools"] if "ridge_status_v1" in t.get("name", "")), None)
+                assert namespace, ("missing ridge_status_v1", [t.get("name") for t in data["tools"]])
                 assert [t["name"] for t in namespace["tools"]] == ["ridge_status"]
                 args = dict(query="checkout_status" if mode == "status" else "team_status")
                 call = dict(name="ridge_status", namespace=namespace["name"])
