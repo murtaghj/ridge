@@ -26,7 +26,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev libssl-dev fonts-noto-color-emoji xvfb xauth mesa-vulkan-drivers
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig1-dev libssl-dev fonts-noto-color-emoji xvfb xauth mesa-vulkan-drivers
       - name: Check the minimum Rust version
         if: runner.os == 'Linux'
         run: |

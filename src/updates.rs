@@ -106,6 +106,17 @@ fn unix_time() -> u64 {
         .as_secs()
 }
 
+// A concurrently spawning process can hold a duplicate descriptor until
+// exec. End our lock with the edit, even if it fails, so a later toggle
+// needn't wait for the last descriptor to close.
+struct SettingsLock(fs::File);
+
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Settings {
     // A replaced settings or lock file must not block the window on a pipe.
     fn options() -> fs::OpenOptions {
@@ -144,11 +155,8 @@ impl Settings {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    // Claim the daily slot before starting a request. A second Ridge process
-    // must see the current preference and cannot undo a concurrent opt-out.
-    fn edit(path: &Path, edit: impl FnOnce(&mut Self) -> bool) -> io::Result<Self> {
-        let dir = path.parent().unwrap();
-        fs::create_dir_all(dir)?;
+    fn lock(path: &Path) -> io::Result<SettingsLock> {
+        fs::create_dir_all(path.parent().unwrap())?;
         let lock = Self::options()
             .create(true)
             .append(true)
@@ -157,9 +165,16 @@ impl Settings {
             return Err(io::Error::other("invalid update lock"));
         }
         lock.try_lock()?;
+        Ok(SettingsLock(lock))
+    }
+
+    // Claim the daily slot before starting a request. A second Ridge process
+    // must see the current preference and cannot undo a concurrent opt-out.
+    fn edit(path: &Path, edit: impl FnOnce(&mut Self) -> bool) -> io::Result<Self> {
+        let _lock = Self::lock(path)?;
         let mut settings = Self::read(path)?;
         if edit(&mut settings) {
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             serde_json::to_writer(tmp.as_file_mut(), &settings)?;
             tmp.persist(path)?;
         }
@@ -485,14 +500,30 @@ mod tests {
         assert!(open().daily());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_spawning_child_cannot_hold_the_previous_update_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let mut updates = Updates::open(Some(home.path()));
+        updates.toggle();
+        let path = updates.path.as_ref().unwrap().clone();
+        assert!(Settings::read(&path).unwrap().paused);
+
+        let guard = Settings::lock(&path).unwrap();
+        let inherited = guard.0.try_clone().unwrap();
+        updates.toggle();
+        assert!(Settings::read(&path).unwrap().paused);
+        drop(guard);
+        updates.toggle();
+        assert!(!Settings::read(&path).unwrap().paused);
+        drop(inherited);
+    }
+
     #[test]
     fn transient_lock_and_sleep_do_not_disable_daily_checks() {
         let home = tempfile::tempdir().unwrap();
         let mut updates = Updates::open(Some(home.path()));
-        let path = updates.path.as_ref().unwrap().with_extension("lock");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let lock = fs::File::create(path).unwrap();
-        lock.lock().unwrap();
+        let lock = Settings::lock(updates.path.as_ref().unwrap()).unwrap();
         assert!(!updates.start(false, unix_time()));
         assert!(updates.daily() && updates.deadline().is_some());
         drop(lock);
@@ -510,8 +541,7 @@ mod tests {
         let now = unix_time();
         assert!(first.start(false, now));
         open().toggle();
-        let lock = fs::File::open(first.path.as_ref().unwrap().with_extension("lock")).unwrap();
-        lock.lock().unwrap();
+        let lock = Settings::lock(first.path.as_ref().unwrap()).unwrap();
         first.finish(Ok(future()));
         assert!(first.save_pending.is_some());
         drop(lock);

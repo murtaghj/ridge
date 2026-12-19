@@ -91,7 +91,7 @@ The bundle script signs the app locally.
 ### Fedora Linux
 
 ```sh
-sudo dnf install gcc wayland-devel libxkbcommon-devel fontconfig-devel openssl-devel
+sudo dnf install gcc wayland-devel libxkbcommon-devel libxkbcommon-x11 fontconfig-devel openssl-devel
 cargo run --locked --release
 ```
 

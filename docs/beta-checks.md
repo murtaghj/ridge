@@ -18,8 +18,9 @@ sessions, accessibility permissions or a clipboard. It exits after the
 checks and leaves no background watcher.
 
 The macOS team check launches Ridge through a symlink and verifies status
-and privacy across tabs. On Linux, run the following with Xvfb, xauth and
-a Vulkan driver such as Mesa's software driver installed.
+and privacy across tabs. On Linux, install Xvfb, xauth, the X11 keyboard
+library (`libxkbcommon-x11-dev` on Ubuntu or `libxkbcommon-x11` on Fedora)
+and a Vulkan driver such as Mesa's software driver.
 
 ```sh
 cargo build --locked --bin ridge
