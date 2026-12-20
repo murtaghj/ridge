@@ -441,6 +441,10 @@ impl TermWindow {
                     }
                     Key::Named(NamedKey::Escape) => self.close_needs_you(None),
                     Key::Character(ref c) if menu.presented() && !event.repeat && !self.mods.intersects(ModifiersState::SUPER | ModifiersState::CONTROL | ModifiersState::ALT) => {
+                        if c.eq_ignore_ascii_case("o") {
+                            self.view_recent(app, false);
+                            return Some(WindowOutcome::Nothing);
+                        }
                         if c.eq_ignore_ascii_case("r") && let Some(card) = menu.selected_entry() {
                             use crate::chrome::inbox::{Action as Act, Editor};
                             let action = if card.direct { Act::Reply }
@@ -473,6 +477,10 @@ impl TermWindow {
                     return Some(WindowOutcome::Nothing);
                 }
                 let layout = self.needs_you_layout(menu);
+                if layout.output_button(menu).is_some_and(|button|button.contains(x,y)) {
+                    self.view_recent(app, false);
+                    return Some(WindowOutcome::Nothing);
+                }
                 if let Some(only) = layout.filter_hit(&menu.items, x, y) {
                     let next = if matches!(menu.items.first(), Some(ListItem::Nav(_))) { !menu.changes_only } else { only };
                     return Some(WindowOutcome::FilterNeedsYou(next));

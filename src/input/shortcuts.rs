@@ -21,6 +21,8 @@ pub enum Action {
     NextTab,
     PrevTab,
     SearchTabs,
+    ViewOutput,
+    ViewCommands,
     CheckUpdates,
     /// 0–7 select that tab; 8 selects the last tab (like Chrome's 9).
     SelectTab(usize),
@@ -77,6 +79,8 @@ pub fn match_shortcut(key: &Key, mods: ModifiersState, is_macos: bool) -> Option
         return match c.as_str() {
             "a" => Some(Action::NeedsYou),
             "p" => Some(Action::SearchTabs),
+            "o" => Some(Action::ViewOutput),
+            "k" => Some(Action::ViewCommands),
             "t" => Some(Action::ReopenTab),
             "r" => Some(Action::ReopenEarlier),
             "g" => Some(Action::FindPrevious),
@@ -86,6 +90,8 @@ pub fn match_shortcut(key: &Key, mods: ModifiersState, is_macos: bool) -> Option
     match c.as_str() {
         "a" if !is_macos => Some(Action::NeedsYou),
         "p" if !is_macos => Some(Action::SearchTabs),
+        "o" if !is_macos => Some(Action::ViewOutput),
+        "k" if !is_macos => Some(Action::ViewCommands),
         "j" => Some(Action::JumpToWaiting),
         "f" => Some(Action::Find),
         "g" => Some(Action::FindNext),

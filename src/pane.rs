@@ -86,6 +86,8 @@ pub struct Pane {
     /// Bytes read from the PTY so far (counted by the I/O thread).
     output: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) images: crate::images::Store,
+    pub(crate) progress: Option<crate::output::Progress>,
+    pub(crate) blocks: std::collections::VecDeque<crate::output::Block>,
     /// What its agent is doing. Lives on the pane so it travels with the
     /// tab between windows.
     status: crate::agent::status::PaneStatus,
@@ -185,6 +187,8 @@ impl Pane {
             osc_title: None,
             output,
             images,
+            progress: None,
+            blocks: Default::default(),
             status: Default::default(),
             carried_name: None,
             last_interaction: None,

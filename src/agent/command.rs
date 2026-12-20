@@ -12,6 +12,11 @@ pub enum Message {
 }
 
 pub const USAGE: &str = "usage:
+  ridge show [--attach] [--format] <file|->  preview documents, images, diffs and reports
+  ridge show --compare <before> <after>      compare two images
+  ridge progress <0..100|busy|pause|error|clear>
+  ridge shell-integration <zsh|bash>         print prompt hooks for command blocks
+  ridge commands                            browse this tab’s command output
   ridge imgcat [--width <size>] <file|->  display an image inline from a file or stdin
   ridge whoami [--json]               show this tab's identity, role and state
   ridge team status [--json]          show explicitly shared teammate states

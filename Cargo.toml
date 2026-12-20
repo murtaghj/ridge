@@ -37,6 +37,7 @@ serde = { version = "1", features = ["derive"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 semver = "1"
 tempfile = "3"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 # Writes PNG snapshots in examples/strip_snapshot.rs; already in the tree via image decoding.

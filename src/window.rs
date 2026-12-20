@@ -2,6 +2,7 @@
 //! [`crate::app::App`] owns the windows and routes events to them.
 
 mod needs_you;
+mod output;
 #[cfg(unix)]
 mod awareness;
 mod pointer;
@@ -103,6 +104,7 @@ fn open_target(target: &str) {
 }
 
 pub struct AppCtx {
+    pub(crate) outputs: HashMap<PaneId, crate::output::History>,
     pub proxy: EventProxy,
     pub(crate) updates: crate::updates::Updates,
     pub theme: Theme,
@@ -124,6 +126,7 @@ impl AppCtx {
     /// `fonts_loading` is the thread `main` started at launch.
     pub fn new(proxy: EventProxy, fonts_loading: JoinHandle<FontSystem>, inbox: crate::agent::inbox::Inbox) -> AppCtx {
         AppCtx {
+            outputs: Default::default(),
             proxy,
             updates: Default::default(),
             theme: Theme::dark(),
@@ -311,6 +314,8 @@ pub struct TermWindow {
     cursor: CursorIcon,
     /// "Close while running?" card, when open. It takes all input.
     confirm: Option<ConfirmCard>,
+    viewer: Option<output::Inspection>,
+    image_hits: Vec<crate::render::cells::ImageRow>,
     card_opened: Option<Instant>,
     requested_tabs: std::collections::VecDeque<(PaneId, crate::agent::command::NewTab)>,
     command_shown: Option<(Instant, CardLayout)>,
@@ -476,6 +481,8 @@ impl TermWindow {
             hover: None,
             cursor: CursorIcon::Default,
             confirm: None,
+            viewer: None,
+            image_hits: Vec::new(),
             card_opened: None,
             requested_tabs: Default::default(),
             command_shown: None,
@@ -1416,6 +1423,9 @@ impl TermWindow {
             self.window.request_redraw();
         }
         if self.confirm.is_none() {
+            if self.viewer.is_some() && self.viewer_input(&event, app) {
+                return WindowOutcome::Nothing;
+            }
             if let Some(outcome) = self.tab_search_input(&event, app) {
                 return outcome;
             }
@@ -1611,6 +1621,19 @@ impl TermWindow {
             pane.status_mut().observe_claude(context);
         }
         match event {
+            PaneEvent::Progress(progress) => {
+                if let Some(pane) = self.tabs.get_mut(i) && pane.progress != progress {
+                    pane.progress = progress;
+                    self.window.request_redraw();
+                }
+            }
+            PaneEvent::CommandBlock(block) => {
+                if let Some(pane) = self.tabs.get_mut(i) {
+                    pane.blocks.push_front(block);
+                    pane.blocks.truncate(24);
+                }
+            }
+            PaneEvent::Output(delivery) => self.receive_output(id, *delivery, app),
             #[cfg(unix)]
             PaneEvent::Awareness(peer, query, reply) => self.answer_status(id, peer, query, reply, app),
             #[cfg(unix)]
@@ -1733,7 +1756,7 @@ impl TermWindow {
             },
             PaneEvent::HookAsk { message, detail, always, choices, context, keep, reply } => {
                 let session = context.id;
-                let in_view = claude_picker_visible(self.focused, self.tabs.active() == i, self.needs_you_open());
+                let in_view = claude_picker_visible(self.focused, self.tabs.active() == i, self.needs_you_open() || self.viewer.is_some());
                 log::info!("ask: pane {i} questions {} in_view {in_view} focused {} active {}", choices.len(), self.focused, self.tabs.active());
                 let now = Instant::now();
                 let Some(pane) = self.tabs.get_mut(i) else { return WindowOutcome::Nothing };
@@ -1818,6 +1841,7 @@ impl TermWindow {
 
     fn run(&mut self, action: Action, app: &mut AppCtx) -> WindowOutcome {
         match action {
+            Action::ViewOutput | Action::ViewCommands => self.view_recent(app, action == Action::ViewCommands),
             Action::NewTab => self.new_tab(app, None),
             Action::NewAgent(provider) => self.new_tab(app, Some(provider)),
             Action::ReopenTab => self.reopen_tab(app),
@@ -1989,6 +2013,14 @@ impl TermWindow {
         if self.confirm.is_some() || !self.drag.is_idle() {
             return WindowOutcome::Nothing;
         }
+        if self.viewer.is_some() {
+            self.viewer_shortcut(action, app);
+            return WindowOutcome::Nothing;
+        }
+        if matches!(action, Action::ViewOutput | Action::ViewCommands) {
+            self.view_recent(app, action == Action::ViewCommands);
+            return WindowOutcome::Nothing;
+        }
         if action == Action::CheckUpdates && self.needs_you.as_ref().is_some_and(|menu|
             menu.editor.is_some() || menu.review.is_some() || menu.typing().is_some()) {
             return WindowOutcome::Nothing;
@@ -2139,6 +2171,7 @@ impl TermWindow {
     }
 
     fn open_card(&mut self, card: ConfirmCard) {
+        self.viewer = None;
         // A press in progress doesn't carry on under the card.
         self.mouse = MouseState { pos: self.mouse.pos, ..MouseState::default() };
         self.set_hover(None);
@@ -2320,6 +2353,8 @@ impl TermWindow {
         // However a tab was gone to, a folded-away member opens its team.
         unfold_for(&mut self.teams, after);
         if before != after {
+            self.viewer = None;
+            self.image_hits.clear();
             self.release_question();
             if self.focused {
                 for (id, focused) in [(before, false), (after, true)] {

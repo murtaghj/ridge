@@ -124,6 +124,8 @@ supported versions and how to connect. See [Shortcuts](#shortcuts) for Linux key
 | Reopen the last closed tab (resume Claude or open a shell in its folder) | Cmd+Shift+T | not yet |
 | Reopen an earlier run's windows and tabs | Cmd+Shift+R | not yet |
 | Find in the tab's text | Cmd+F | Ctrl+Shift+F |
+| View recent output | Cmd+Shift+O | Ctrl+Shift+O |
+| Browse command output | Cmd+Shift+K | Ctrl+Shift+K |
 | Next match (older) / previous | Cmd+G / Cmd+Shift+G | Ctrl+Shift+G |
 | Close tab | Cmd+W | Ctrl+Shift+W |
 | New window | Cmd+N | Ctrl+Shift+N |
@@ -606,6 +608,10 @@ in the same foreground script, as shown below.
 | Command | What happens |
 |---|---|
 | `ridge imgcat --width 60% screenshot.png` | Show an [inline image](#inline-images) in the terminal |
+| `ridge show README.md` | Open the read-only [output viewer](#view-output) |
+| `ridge show --attach result.json` | Add a preview to this tab without interrupting work |
+| `ridge commands` | Browse output from the last 24 marked commands |
+| `ridge progress 65` | Show reported progress along the tab’s top edge |
 | `ridge notify "Deploy finished"` | A notification; the tab is marked as needing you, with that text in the needs-you list |
 | `ridge status working` | The tab shows the spinner |
 | `ridge status done` | The tab marks the turn as ended |
@@ -709,6 +715,81 @@ a lead still leaves its members behind.
 Claude Code learns these from a skill (`~/.claude/skills/ridge/`) that
 the add-on installs and `ridge claude uninstall` removes. A skill of the
 same name that you wrote yourself is left alone.
+
+### View output
+
+Try `sh scripts/demo-output.sh` from the repository in a fresh Ridge tab.
+It opens a sample report. Press **→** to browse its patch, test results,
+chart, JSON and image comparison. To preview your own work, open a file
+or pipe a command into `ridge show`.
+
+```sh
+ridge show README.md
+git diff --no-color | ridge show --diff
+ridge show response.json
+ridge show screenshot.png
+ridge show --compare before.png after.png
+ridge show flow.mmd
+ridge show --tests test.log
+printf 'Checkout,240\nPayment,182\nRetry,390\n' | ridge show --chart
+```
+
+Press **Cmd+Shift+O** (**Ctrl+Shift+O** on Linux) to reopen recent output.
+In **Needs You**, select a session and press **O** or click **Output** where
+there’s room. The viewer can also show the selected message in Markdown.
+Use **← / →** to change pages, **↑ / ↓** to move between sections, **Enter**
+to expand or collapse, **S** to switch to source and **Esc** to return.
+Click an inline image to enlarge it. Use **+**, **−** or the wheel to zoom,
+drag to pan, and press **0** to fit. Comparisons use the same zoom for both.
+
+| Format | Supported input |
+|---|---|
+| `--markdown` | Headings, lists, tasks, tables, fenced code and flowcharts |
+| `--diff` | Git or unified patches with collapsible file sections and line counts |
+| `--json` | Expandable objects and arrays |
+| `--mermaid` | Acyclic `flowchart` or `graph` diagrams with TD, TB or LR direction, named nodes and `-->` arrows. Unsupported diagrams show as source. |
+| `--tests` | Individual Cargo, verbose pytest, Go and TAP result lines. Click a recognised `file:line` in a failure to inspect nearby lines inside the tab’s folder. |
+| `--chart` | Up to 500 label and number pairs, one per line separated by a comma or tab, or a flat JSON object with numeric values |
+| `--image` | PNG, JPEG, WebP and GIF previews |
+| `--text` | Plain text with terminal escapes removed |
+
+Use `-` for stdin. File extensions and common text signatures select a
+format automatically. Use a flag to override detection. Text must be UTF-8
+and fit in 512 KiB and 12,000 lines. **Source** shows the text after terminal
+controls are removed. The viewer never runs scripts, fetches remote images,
+applies patches or answers permission prompts.
+
+**For agents and scripts** with access to the tab’s Ridge socket, use
+`ridge show --attach <file>` to send a preview without opening the viewer.
+Ridge verifies the sending executable and foreground process tree. Captured
+stdout also defaults to attachment. Ridge keeps up to eight recent previews
+in memory per tab, subject to a 32 MiB budget. Earlier turns can appear on
+previous pages. Closing the tab clears its history.
+
+Ridge’s Codex relay keeps socket credentials out of agent subprocesses.
+For Codex, open the session message with **O** in **Needs You**, or ask
+Codex to save the report and run `ridge show report.md` in a shell tab.
+
+### Command blocks and progress
+
+Ridge recognises OSC 133 command boundaries. If your shell doesn't already
+emit them, run the matching command once in an interactive tab.
+
+```sh
+source <(ridge shell-integration zsh)   # Zsh
+source <(ridge shell-integration bash)  # Bash
+```
+
+Run a couple of commands, then use **Cmd+Shift+K** (**Ctrl+Shift+K** on Linux)
+or `ridge commands`. Select a block to fold it or copy its output. The
+last 24 blocks stay in memory in that tab. Each keeps up to 32 KiB of
+displayed command and output bytes. Line editing, progress redraws and
+full-screen applications can make the plain text incomplete.
+
+Tools can report [OSC 9;4 progress](https://ghostty.org/docs/vt/osc/conemu)
+or print it with `ridge progress 65`, `busy`, `pause`, `error` or `clear`.
+Progress shows above the tab title. A command-end marker clears it.
+The bar below the title still means context usage.
 
 ### Inline images
 

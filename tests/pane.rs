@@ -50,6 +50,27 @@ fn shell_output_reaches_grid() {
 }
 
 #[test]
+fn interactive_shell_hooks_record_a_complete_command() {
+    for shell in ["bash", "zsh"] {
+        let path = format!("/bin/{shell}");
+        if !Path::new(&path).is_file() { continue; }
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let hooks = std::process::Command::new(env!("CARGO_BIN_EXE_ridge"))
+            .args(["shell-integration", shell]).output().unwrap();
+        assert!(hooks.status.success());
+        std::fs::write(home.path().join("hooks"), hooks.stdout).unwrap();
+        let (proxy, rx) = EventProxy::channel();
+        let mut args = vec![format!("HOME={}", home.path().display()), "RIDGE_PANE=1".into(), path];
+        args.extend(if shell=="bash" { vec!["--noprofile", "--norc", "-i"] } else { vec!["-f", "-i"] }.into_iter().map(String::from));
+        let pane = Pane::spawn(size(100, 32), proxy, Some(("/usr/bin/env".into(), args)), Some(home.path())).unwrap();
+        pane.write(&b"source ./hooks\r"[..]);
+        assert!(recv_until(&rx, Duration::from_secs(5), |e| matches!(e, UserEvent::Pane { event: PaneEvent::Progress(None), .. })), "{shell} prompt");
+        pane.write(&b"printf 'test-output\\n'\r"[..]);
+        assert!(recv_until(&rx, Duration::from_secs(5), |e| matches!(e, UserEvent::Pane { event: PaneEvent::CommandBlock(_), .. })), "{shell} command");
+    }
+}
+
+#[test]
 fn imgcat_file_and_stdin_leave_only_text_in_history() {
     let (proxy, _rx) = EventProxy::channel();
     let args = vec![

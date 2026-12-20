@@ -808,6 +808,10 @@ pub fn draw_needs_you(
     }
     panel.rects.push(rounded(layout.panel, palette::active_tab(), 0.0));
     let filters = layout.filters(&menu.items);
+    if let Some(bounds) = layout.output_button(menu) {
+        panel.rects.push(rounded(bounds, palette::hover_button(), 9.0));
+        centred_label(cache, "Output   O", palette::card_body(), bounds, s, panel);
+    }
     let heading_right = |r: Rect| filters.map_or(r.right() - 8.0, |[all, _]| all.x - 14.0);
     if let Some([all, changes]) = filters {
         let track = Rect { w: all.w + changes.w, ..all };
@@ -1027,7 +1031,7 @@ pub fn draw_needs_you(
                     line(cache, s, &[run(text, palette::title(), 500)], small, rect.x + 2.0, cy, right, &mut frame.glyphs);
                 }
                 if i == 0 && right - rect.x >= 320.0 && menu.typing().is_none() {
-                    let hint = if right - rect.x >= 590.0 { "↑ ↓   Select       ↵   Open session       Esc   Hide       Tab   Filter" } else { "Tab   Filter" };
+                    let hint = if right - rect.x >= 590.0 { "↑ ↓   Select      ↵   Open session      O   Output      Tab   Filter      Esc   Hide" } else { "O   Output      Tab   Filter" };
                     list_line(cache, s, &[run(hint, palette::title(), 400)], by, rect.x + 145.0, cy, right, true, &mut frame.glyphs);
                 }
             },

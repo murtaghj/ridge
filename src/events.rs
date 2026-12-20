@@ -53,6 +53,9 @@ impl Reply {
 /// [`UserEvent::Pane`] wrapper, so an event reaches its tab wherever that
 /// tab lives now.
 pub enum PaneEvent {
+    Output(Box<crate::output::Delivery>),
+    Progress(Option<crate::output::Progress>),
+    CommandBlock(crate::output::Block),
     /// New terminal content is ready to draw.
     Wakeup,
     Title(String),

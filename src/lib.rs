@@ -7,6 +7,7 @@ pub mod cli;
 pub mod events;
 pub mod git;
 mod images;
+mod output;
 #[cfg(unix)]
 pub mod hook_server;
 pub mod menu;

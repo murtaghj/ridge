@@ -133,6 +133,7 @@ impl TermWindow {
         let mut chrome = Frame::default();
         let mut lifted = Frame::default();
         let spinner_slots = draw_strip_layers(&view, &layout, self.scale, &mut self.cache, &mut self.title_widths, &mut chrome, &mut lifted);
+        self.draw_progress(&layout, &order, &mut chrome);
         if app.updates.available() {
             crate::chrome::draw::update_dot(layout.search, self.scale, &mut chrome);
         }
@@ -148,7 +149,7 @@ impl TermWindow {
         // The needs-you list's panel, then its cards cut to the list.
         let (mut list, mut cards) = (Frame::default(), Frame::default());
         let mut drawn_menu = None;
-        if let Some(menu) = &self.needs_you {
+        if let Some(menu) = &self.needs_you && self.viewer.is_none() {
             let layout = self.needs_you_layout(menu);
             draw_needs_you(menu, &layout, now, self.scale, &mut self.cache, &mut list, &mut cards);
             if let Some(fraction) = menu.opening(now) {
@@ -162,6 +163,10 @@ impl TermWindow {
             } else {
                 drawn_menu = Some(layout);
             }
+        }
+        if let Some(inspect) = &mut self.viewer {
+            let size = self.window.inner_size().to_logical(self.scale as f64);
+            inspect.view.draw(size, self.scale, &mut self.cache, &mut list, &mut cards);
         }
         let mut card = Frame::default();
         self.refresh_tab_search(app);
@@ -210,12 +215,13 @@ impl TermWindow {
             }
         }
         let mut tip = Frame::default();
-        self.draw_tip(&layout, dragging.is_some(), now, app, &mut tip);
+        if self.viewer.is_none() { self.draw_tip(&layout, dragging.is_some(), now, app, &mut tip); }
         let presented =
             self.renderer.render(&[&chrome, &lifted, &terminal, &list, &cards, &card, &tip], self.cache.take_uploads(), app.theme.background);
         // If Metal skipped a frame, the old tab strip is still on screen.
         // Keep the native rings with the glyphs they surround.
         if presented && dragging.is_none() {
+            self.image_hits = std::mem::take(&mut terminal.images);
             self.strip_first = layout.visible.start;
         }
         if presented && let Some(spinners) = self.spinners.as_mut() {

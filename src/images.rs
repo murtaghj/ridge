@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak, mpsc},
 };
 
-const MAX_FILE: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_FILE: usize = 8 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16_777_216;
 const MAX_EDGE: u32 = 8192;
 const MAX_TEXTURE: u32 = 2048;
@@ -37,7 +37,7 @@ fn reader(bytes: &[u8]) -> Option<ImageReader<Cursor<&[u8]>>> {
     Some(reader)
 }
 
-fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = reader(bytes)?.into_dimensions().ok()?;
     (w > 0 && h > 0 && w.max(h) <= MAX_EDGE && u64::from(w) * u64::from(h) <= MAX_PIXELS)
         .then_some((w, h))
@@ -122,24 +122,32 @@ impl Job {
             return;
         };
         let [width, height] = preview.texture;
-        let decoded = reader(&self.data)
-            .and_then(|r| r.decode().ok())
-            .map(|image| {
-                let rgba = if image.width() == width && image.height() == height {
-                    image.into_rgba8()
-                } else {
-                    image.thumbnail_exact(width, height).into_rgba8()
-                };
-                Arc::new(Bitmap {
-                    id: preview.id,
-                    width,
-                    height,
-                    rgba: rgba.into_raw(),
-                })
-            });
+        let decoded = decode(&self.data, preview.id, width, height);
         let _ = preview.pixels.set(decoded);
         self.proxy.send(PaneEvent::Wakeup);
     }
+}
+
+fn decode(data: &[u8], id: u64, width: u32, height: u32) -> Option<Arc<Bitmap>> {
+    let image = reader(data)?.decode().ok()?;
+    let rgba = if image.width() == width && image.height() == height {
+        image.into_rgba8()
+    } else {
+        image.thumbnail_exact(width, height).into_rgba8()
+    };
+    Some(Arc::new(Bitmap {
+        id,
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    }))
+}
+
+pub(crate) fn full_preview(data: &[u8]) -> Option<Arc<Bitmap>> {
+    let (w, h) = dimensions(data)?;
+    let scale = (MAX_TEXTURE as f64 / w.max(h) as f64).min(1.);
+    let [width, height] = [w, h].map(|x| ((x as f64 * scale).round() as u32).max(1));
+    decode(data, RandomState::new().hash_one((w, h)), width, height)
 }
 
 // One lazy, bounded worker for all tabs. A flood of images mustn't make

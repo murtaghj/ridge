@@ -411,6 +411,13 @@ impl NeedsYouMenu {
         self.presented = false;
     }
 
+    pub(crate) fn covered(&mut self) {
+        self.invalidate_frame();
+        self.visible_since.clear();
+        self.frame_drawn = None;
+        self.settle_wake = None;
+    }
+
     pub fn mark_presented(&mut self, layout: &DropdownLayout, now: Instant) {
         self.frame_presented(layout, now, now);
     }
@@ -972,6 +979,18 @@ pub struct DropdownLayout {
 }
 
 impl DropdownLayout {
+    /// Only use free space between navigation and the filter. Never
+    /// shift a permission button to make room for the preview.
+    pub(crate) fn output_button(&self, menu: &NeedsYouMenu) -> Option<Rect> {
+        if self.first != 0 || self.above.is_some() || menu.typing().is_some()
+            || menu.selected.is_none() || menu.editor.is_some() || menu.review.is_some() { return None; }
+        let ListItem::Nav(nav) = menu.items.first()? else { return None };
+        let head = *self.items.first()?;
+        let [filter, _] = self.filters(&menu.items)?;
+        let left = if head.w < 846.0 { head.x + 140.0 } else { nav.tabs(head).last()?.2.right() };
+        (filter.x-left >= 115.0).then_some(Rect { x:filter.x-106.0, w:96.0, ..filter })
+    }
+
     /// Reuse the heading, the scroll cue or the empty line. Drawing and
     /// hit testing share these bounds even when the first card is a team.
     pub fn filters(&self, items: &[ListItem]) -> Option<[Rect; 2]> {
@@ -1813,6 +1832,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn returning_from_output_restarts_the_approval_delay() {
+        let mut status = crate::agent::status::PaneStatus::default();
+        let now = Instant::now();
+        let id = PaneId(34);
+        status.on_permission_request(now, "Run?".into(), None);
+        let approval = AgentRow::from_status(id, WindowId::from(1), "api".into(), &status, now);
+        assert!(approval.request.is_some());
+        let mut menu = NeedsYouMenu::new(list_items(&[approval]));
+        let layout = menu.layout(LogicalSize::new(1200., 800.), 1050.);
+        menu.mark_presented(&layout, now);
+        let later = now + ANSWER_SETTLE;
+        assert!(!menu.settling(id, later));
+        menu.covered();
+        assert!(!menu.presented());
+        menu.mark_presented(&layout, later);
+        assert!(menu.settling(id, later + Duration::from_millis(40)));
+        assert!(!menu.settling(id, later + ANSWER_SETTLE));
     }
 
     #[test]

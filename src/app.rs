@@ -661,6 +661,7 @@ impl App {
         self.offer_claude_addon();
         let sharing_changed = self.ctx.checkouts.refresh(self.windows.values().flat_map(TermWindow::agent_checkouts));
         let rows = self.agent_rows();
+        self.ctx.outputs.retain(|id, _| self.windows.values().any(|w| w.contains(*id)));
         self.ctx.last_look.retain_current(&rows);
         self.ctx.inbox.sync(&rows);
         let waiting = self.ctx.inbox.waiting_count(&rows);

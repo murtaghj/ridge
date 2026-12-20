@@ -119,7 +119,25 @@ impl HookServer {
                 let peer = Peer::from_stream(&stream);
                 let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                let mut message = String::new();
+                // Binary previews have their own framing and size limits.
+                // Authenticate the fixed-size pane header before queuing any
+                // payload. Never feed preview bytes to the hooks parser.
+                let mut first = [0u8; 1];
+                if stream.read_exact(&mut first).is_err() { continue; }
+                if first == [0] {
+                    let mut id = [0; 8];
+                    if stream.read_exact(&mut id).is_err() { continue; }
+                    let pane = PaneId(u64::from_be_bytes(id));
+                    if peer.is_some_and(|p| relay(&p) && foreground(pane).is_some_and(|leader|
+                        p.belongs_to(leader) && foreground(pane) == Some(leader))) {
+                        crate::output::receive(stream, proxy.for_pane(pane));
+                    } else {
+                        let _ = stream.write_all(&[REFUSED]);
+                    }
+                    continue;
+                }
+                if !first[0].is_ascii() { continue; }
+                let mut message = String::from(first[0] as char);
                 if (&stream).take(MAX_MESSAGE + 1).read_to_string(&mut message).is_err()
                     || message.len() as u64 > MAX_MESSAGE {
                     continue;

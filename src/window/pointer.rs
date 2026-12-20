@@ -156,6 +156,10 @@ impl TermWindow {
     }
 
     pub(super) fn on_mouse_input(&mut self, state: ElementState, button: MouseButton, app: &mut AppCtx) -> WindowOutcome {
+        if button == MouseButton::Left && state == ElementState::Pressed && !self.reporting_mouse()
+            && !self.pointer_in_strip() && self.open_image_under_pointer() {
+            return WindowOutcome::Nothing;
+        }
         if button == MouseButton::Left && state == ElementState::Released && std::mem::take(&mut self.link_pressed) {
             return WindowOutcome::Nothing;
         }

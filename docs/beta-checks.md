@@ -47,6 +47,26 @@ transparent corners show the terminal background. Scroll up, switch tabs
 and resize the window. The previews should move with the text and stay
 below the tab strip. Opening Needs You should cover the preview.
 
+## Check rich output
+
+1. From the checkout in a fresh tab, run `sh scripts/demo-output.sh`.
+   Check the Markdown table and both labelled branches of the flowchart.
+   Press **S** twice to inspect the underlying source and return.
+2. Press **→** for each remaining page. Fold the diff, expand the failed
+   test and check the four bars. Expand the JSON. On the final page,
+   zoom and drag the two images together, then press **0** to fit.
+3. Press **Esc**. Run `ridge ask "Sample question" "Now" "Later"` and
+   open Needs You. Select that question, press **O**, then **1**, then
+   **Esc**. Both options should still be waiting for a deliberate answer.
+4. Click an inline image and inspect it at 125% zoom. Close it and run
+   `ridge progress 65` followed by `ridge progress clear`. Check the top
+   edge of the tab. With shell markers enabled, combine the first command
+   with `sleep 3` on the same line to see the bar before the prompt returns.
+5. Enable [shell markers](../README.md#command-blocks-and-progress) in a
+   disposable tab. Run `printf 'sample\n'` and `false` separately. Open
+   `ridge commands`, verify the failed exit status, and check you can
+   expand the previous block to see the word “sample”.
+
 ## Check teams and shared checkouts
 
 1. In a disposable profile, open a shell and run `ridge tab new --team

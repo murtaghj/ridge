@@ -43,15 +43,19 @@ impl Read for TapReader {
         let n = self.file.read(buf)?;
         self.count.fetch_add(n as u64, Ordering::Relaxed);
         self.scanner.feed(&buf[..n], &mut self.found);
+        let mut progress = None;
         for signal in self.found.drain(..) {
             // The terminal parser queues the device-attributes reply next.
             // The status reply must precede it and contain no user input.
             self.proxy.send(match signal {
+                Signal::Progress(p) => { progress = Some(p); continue; },
+                Signal::Block(b) => PaneEvent::CommandBlock(b),
                 Signal::StatusQuery => PaneEvent::PtyWrite("\x1b]7501;?\x1b\\".into()),
                 Signal::Program(report) => PaneEvent::Program(report),
                 Signal::Notify(text) => PaneEvent::Notify(text),
             });
         }
+        if let Some(p) = progress { self.proxy.send(PaneEvent::Progress(p)); }
         let shown = self.images.filter(buf, n, &self.proxy);
         if n > 0 && shown == 0 {
             // The whole chunk was image data. Yield the terminal lock to

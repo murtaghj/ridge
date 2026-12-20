@@ -26,6 +26,8 @@ enum State {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
+    Progress(Option<crate::output::Progress>),
+    Block(crate::output::Block),
     Notify(String),
     Program(super::program_status::Report),
     StatusQuery,
@@ -33,6 +35,7 @@ pub enum Signal {
 
 #[derive(Default)]
 pub struct NotifyScanner {
+    capture: crate::output::Capture,
     state: State,
     buf: Vec<u8>,
     /// The OSC outgrew MAX_OSC_BYTES: drop it at its end.
@@ -51,12 +54,14 @@ impl NotifyScanner {
             match self.state {
                 State::Ground => match memchr(ESC, &bytes[i..]) {
                     Some(p) => {
+                        self.capture.feed(&bytes[i..i+p]);
                         i += p + 1;
                         self.state = State::Esc;
                     },
-                    None => return,
+                    None => { self.capture.feed(&bytes[i..]); return; },
                 },
                 State::Esc => {
+                    if bytes[i] != b']' && bytes[i] != ESC { self.capture.feed(&[ESC, bytes[i]]); }
                     self.state = match bytes[i] {
                         b']' => {
                             self.buf.clear();
@@ -117,6 +122,15 @@ impl NotifyScanner {
         }
         let osc = String::from_utf8_lossy(&self.buf).into_owned();
         let Some((code, payload)) = osc.split_once(';') else { return };
+        if code == "133" {
+            if let Some(block) = self.capture.mark(payload) { out.push(Signal::Block(block)); }
+            if payload.split(';').next()==Some("D") { out.push(Signal::Progress(None)); }
+            return;
+        }
+        if code == "9" && let Some(progress) = crate::output::Progress::parse(payload) {
+            out.push(Signal::Progress(progress));
+            return;
+        }
         if code == "7501" {
             if payload == "?" {
                 out.push(Signal::StatusQuery);
@@ -245,7 +259,9 @@ mod tests {
 
     #[test]
     fn conemu_progress_is_not_a_notification() {
-        assert!(scan(&[b"\x1b]9;4;1;50\x07", b"\x1b]9;4;0\x07"]).is_empty());
+        let mut events = Vec::new();
+        NotifyScanner::default().feed(b"\x1b]9;4;1;50\x07\x1b]9;4;0\x07",&mut events);
+        assert_eq!(events, [Signal::Progress(Some(crate::output::Progress::Value(50))),Signal::Progress(None)]);
     }
 
     #[test]
