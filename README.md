@@ -24,7 +24,7 @@ cd ridge
 
 Run `ridge --version` to see the installed version. Ridge uses
 [Semantic Versioning](https://semver.org/). Release tags have a `v` prefix,
-such as `v0.3.0`. The first series is a beta. Each tag identifies a tested
+such as `v0.4.0`. The first series is a beta. Each tag identifies a tested
 source revision. Builds from `main` may also include unreleased changes.
 
 Open the tab dropdown and choose **Updates** (or press **F1** while the
@@ -48,10 +48,19 @@ version. Normal runs store the preference, last attempt time and last
 known release tag in `~/.config/ridge/updates.json`.
 
 For a source build, fetch tags with `git fetch origin --tags`, check out
-the desired version with `git switch --detach v0.3.0` (substitute the tag
+the desired version with `git switch --detach v0.4.0` (substitute the tag
 you want), then follow the build instructions below. Finish running jobs
 and quit Ridge before replacing the app. Reopening a tab can resume a
 conversation, but it cannot keep a live process running across a restart.
+
+### Upgrading from v0.3.0
+
+Rebuild Ridge using the instructions for your platform below. This release
+needs no configuration changes or Claude add-on update. To try the new
+[output viewer](#view-output), run `sh scripts/demo-output.sh` in a fresh
+Ridge tab from this checkout. [Command blocks](#command-blocks-and-progress)
+use shell markers. Enable them only if you want command history and your
+shell doesn't already supply them.
 
 ### Upgrading from v0.2.0
 
@@ -717,6 +726,8 @@ the add-on installs and `ridge claude uninstall` removes. A skill of the
 same name that you wrote yourself is left alone.
 
 ### View output
+
+![Ridge showing a sample checkout report with a checklist, table and flowchart](docs/screenshots/output.png)
 
 Try `sh scripts/demo-output.sh` from the repository in a fresh Ridge tab.
 It opens a sample report. Press **→** to browse its patch, test results,
