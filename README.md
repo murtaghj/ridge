@@ -24,7 +24,7 @@ cd ridge
 
 Run `ridge --version` to see the installed version. Ridge uses
 [Semantic Versioning](https://semver.org/). Release tags have a `v` prefix,
-such as `v0.4.0`. The first series is a beta. Each tag identifies a tested
+such as `v0.5.0`. The first series is a beta. Each tag identifies a tested
 source revision. Builds from `main` may also include unreleased changes.
 
 Open the tab dropdown and choose **Updates** (or press **F1** while the
@@ -48,10 +48,18 @@ version. Normal runs store the preference, last attempt time and last
 known release tag in `~/.config/ridge/updates.json`.
 
 For a source build, fetch tags with `git fetch origin --tags`, check out
-the desired version with `git switch --detach v0.4.0` (substitute the tag
+the desired version with `git switch --detach v0.5.0` (substitute the tag
 you want), then follow the build instructions below. Finish running jobs
 and quit Ridge before replacing the app. Reopening a tab can resume a
 conversation, but it cannot keep a live process running across a restart.
+
+### Upgrading from v0.4.0
+
+Rebuild Ridge for your platform. Existing saved runs still open as tabs.
+No configuration changes or Claude add-on update are required. To try
+[split panes](#split-panes), right-click a tab and choose **Join next tab
+on right**. Both sessions keep running. Choose **Split right** to start
+a fresh shell alongside the current session instead.
 
 ### Upgrading from v0.3.0
 

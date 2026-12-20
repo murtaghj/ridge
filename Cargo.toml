@@ -1,6 +1,6 @@
 [package]
 name = "ridge"
-version = "0.4.0"
+version = "0.5.0"
 description = "A terminal for running coding agents, with a shared inbox across tabs and windows"
 repository = "https://github.com/murtaghj/ridge"
 readme = "README.md"
