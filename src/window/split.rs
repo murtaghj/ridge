@@ -3,6 +3,23 @@ use super::*;
 use crate::chrome::strip::Rect;
 use crate::splits::{Axis, Direction, Divider, Group, HEADER, Layout, MAX, PAD};
 
+fn arrow_direction(key: &Key) -> Option<Direction> {
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(Direction::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(Direction::Right),
+        Key::Named(NamedKey::ArrowDown) => Some(Direction::Down),
+        Key::Named(NamedKey::ArrowUp) => Some(Direction::Up),
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ResizeKey {
+    Forward,
+    Consume,
+    Move(Direction),
+}
+
 #[derive(Default)]
 pub(super) struct Splits {
     pub groups: Vec<Group>,
@@ -13,8 +30,48 @@ pub(super) struct Splits {
     pub header_drag: Option<(PaneId, (f32, f32))>,
     pub popup_y: Option<f32>,
     pub wheel: Option<PaneId>,
+    // Several arrows may overlap. Each release belongs to the original
+    // shortcut, even if Shift was lifted first or focus has since moved.
+    resize_keys: HashMap<winit::keyboard::PhysicalKey, PaneId>,
 }
 impl Splits {
+    fn resize_direction(&self, key: &Key, mods: ModifiersState) -> Option<Direction> {
+        if self.visible.dividers.is_empty() || mods != (ModifiersState::ALT | ModifiersState::SHIFT)
+        {
+            return None;
+        }
+        arrow_direction(key)
+    }
+
+    fn resize_input(
+        &mut self,
+        id: PaneId,
+        key: winit::keyboard::PhysicalKey,
+        state: ElementState,
+        repeat: bool,
+        direction: Option<Direction>,
+    ) -> ResizeKey {
+        if repeat {
+            let Some(&owner) = self.resize_keys.get(&key) else {
+                return ResizeKey::Forward;
+            };
+            return match direction {
+                Some(dir) if owner == id => ResizeKey::Move(dir),
+                _ => ResizeKey::Consume,
+            };
+        }
+        // A fresh press also clears a release that went to a modal or another window.
+        let held = self.resize_keys.remove(&key).is_some();
+        match (state, direction) {
+            (ElementState::Released, _) if held => ResizeKey::Consume,
+            (ElementState::Pressed, Some(dir)) => {
+                self.resize_keys.insert(key, id);
+                ResizeKey::Move(dir)
+            }
+            _ => ResizeKey::Forward,
+        }
+    }
+
     pub fn group(&self, id: PaneId) -> Option<&Group> {
         self.groups.iter().find(|g| g.contains(id))
     }
@@ -447,6 +504,35 @@ impl TermWindow {
         choices.push(Line::Rule);
         lines.splice(..0, choices);
     }
+    pub(super) fn resize_split_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if self.splits.visible.dividers.is_empty() && self.splits.resize_keys.is_empty() {
+            return false;
+        }
+        let id = self.tabs.active_item().id();
+        let direction = self.splits.resize_direction(&event.logical_key, self.mods);
+        let dir = match self.splits.resize_input(
+            id,
+            event.physical_key,
+            event.state,
+            event.repeat,
+            direction,
+        ) {
+            ResizeKey::Forward => return false,
+            ResizeKey::Consume => return true,
+            ResizeKey::Move(dir) => dir,
+        };
+        let m = self.cache.metrics();
+        let cell = [m.width / self.scale, m.height / self.scale];
+        if let Some(change) = self.splits.visible.nudge(id, dir, cell)
+            && let Some(group) = self.splits.group_mut(id)
+        {
+            group.resize(Some(change));
+            self.layout_panes();
+        }
+        // Even at the limit the shortcut belongs to Ridge, including its release.
+        true
+    }
+
     pub(super) fn split_key(&mut self, key: &Key, app: &AppCtx) -> bool {
         if *key == Key::Named(NamedKey::Escape)
             && let Some((p, zoom)) = self.splits.back.take()
@@ -462,12 +548,8 @@ impl TermWindow {
         if self.splits.visible.panes.is_empty() || self.mods != ModifiersState::ALT {
             return false;
         }
-        let dir = match key {
-            Key::Named(NamedKey::ArrowLeft) => Direction::Left,
-            Key::Named(NamedKey::ArrowRight) => Direction::Right,
-            Key::Named(NamedKey::ArrowDown) => Direction::Down,
-            Key::Named(NamedKey::ArrowUp) => Direction::Up,
-            _ => return false,
+        let Some(dir) = arrow_direction(key) else {
+            return false;
         };
         self.pane_action(self.tabs.active_item().id(), Action::PaneFocus(dir), app);
         true
@@ -952,6 +1034,65 @@ impl TermWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_held_resize_arrows_repeat_and_each_release_is_consumed() {
+        use ElementState::{Pressed, Released};
+        use ResizeKey::{Consume, Forward, Move};
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        let mut s = Splits::default();
+        let a = PaneId(1);
+        let b = PaneId(2);
+        let left = PhysicalKey::Code(KeyCode::ArrowLeft);
+        let up = PhysicalKey::Code(KeyCode::ArrowUp);
+        let dir = Some(Direction::Left);
+        assert_eq!(
+            s.resize_input(a, left, Pressed, false, dir),
+            Move(Direction::Left)
+        );
+        assert_eq!(
+            s.resize_input(a, left, Pressed, true, dir),
+            Move(Direction::Left)
+        );
+        assert_eq!(
+            s.resize_input(a, up, Pressed, false, Some(Direction::Up)),
+            Move(Direction::Up)
+        );
+        assert_eq!(s.resize_input(b, left, Pressed, true, dir), Consume);
+        assert_eq!(s.resize_input(a, left, Pressed, true, None), Consume);
+        assert_eq!(s.resize_input(a, up, Released, false, None), Consume);
+        assert_eq!(s.resize_input(a, left, Released, false, None), Consume);
+        assert_eq!(s.resize_input(a, left, Pressed, false, None), Forward);
+        assert_eq!(s.resize_input(a, left, Pressed, true, dir), Forward);
+        assert_eq!(s.resize_input(a, left, Released, false, None), Forward);
+    }
+
+    #[test]
+    fn resize_shortcuts_only_claim_exact_modified_arrows_with_visible_dividers() {
+        let mut state = Splits::default();
+        let mods = ModifiersState::ALT | ModifiersState::SHIFT;
+        let left = Key::Named(NamedKey::ArrowLeft);
+        assert_eq!(state.resize_direction(&left, mods), None);
+        let group = Group::team(&[PaneId(1), PaneId(2)], Axis::Right);
+        state.visible = group.layout(rect(0., 46., 1200., 700.), [340., 170.]);
+        assert_eq!(state.resize_direction(&left, mods), Some(Direction::Left));
+        for other in [
+            ModifiersState::empty(),
+            ModifiersState::SHIFT,
+            ModifiersState::ALT,
+            mods | ModifiersState::SUPER,
+            mods | ModifiersState::CONTROL,
+        ] {
+            assert_eq!(state.resize_direction(&left, other), None);
+        }
+        assert_eq!(
+            state.resize_direction(&Key::Named(NamedKey::Enter), mods),
+            None
+        );
+        state.visible.dividers.clear();
+        state.visible.panes.truncate(1);
+        assert_eq!(state.resize_direction(&left, mods), None);
+    }
 
     #[test]
     fn removal_dissolves_the_last_pair_without_affecting_other_groups() {

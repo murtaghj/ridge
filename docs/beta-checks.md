@@ -81,15 +81,20 @@ Use a disposable profile for the restart check. These steps use the
    `ridge status failed "Layout test failed"`. Check the amber question
    and red failure together. Answer in Needs You. The answer must appear
    only in the asking shell. The failure should remain visible.
-3. Drag a divider, press Esc before releasing and check the original
+3. Focus the bottom-left pane. Press Option+Shift+Up (Alt+Shift+Up on
+   Linux). Only the left column should change height. Press the opposite
+   arrow with the same modifiers to restore the original split. Hold
+   Option+Shift+Right to widen the column until the minimum size stops it.
+   Check that the draft and focus stay put.
+4. Drag a divider, press Esc before releasing and check the original
    sizes. Repeat without Esc and confirm the new sizes. Drag a pane
    header onto a sibling, then onto the tab strip. Move the remaining
    split to its own window and back. Check the draft and IDs again.
-4. Zoom one pane, quit and reopen the saved run. Check focus, zoom,
+5. Zoom one pane, quit and reopen the saved run. Check focus, zoom,
    names and proportions after restoring the grid. Close the tab with
    its ×. Check the pane count, press Enter and verify the card stays
    up. Cancel and close just one pane using its header.
-5. With a team, choose **Show team side by side**, then **Return to
+6. With a team, choose **Show team side by side**, then **Return to
    separate tabs**. Verify the original roles with `ridge whoami --json`.
 
 ## Check teams and shared checkouts

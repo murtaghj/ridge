@@ -137,6 +137,10 @@ scrolls under the pointer. Typing goes to the focused pane. After a jump to
 a waiting session in the same window, Esc takes you back to your split.
 
 - Drag a divider to resize. Release to apply, or press Esc to cancel.
+- Press **Option+Shift+arrow** (**Alt+Shift+arrow** on Linux) to move a
+  divider in the arrow's direction. Hold to keep moving. Left and right
+  adjust width, up and down adjust height. In a nested split, the
+  innermost matching divider moves and focus stays in the same pane.
 - Drag a pane header onto another pane to swap them, or onto the tab strip
   to give that session its own tab. Drag the tab itself to move the group.
 - Use the header menu to balance the panes or separate them. Zoom keeps
@@ -153,6 +157,7 @@ a waiting session in the same window, Esc takes you back to your split.
 | New tab (in the current folder) | Cmd+T | Ctrl+Shift+T |
 | Split right / below | Cmd+D / Cmd+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E |
 | Move between panes | Option + arrow | Alt + arrow |
+| Resize a split | Option+Shift+arrow | Alt+Shift+arrow |
 | Zoom pane / restore layout | Cmd+Enter | Ctrl+Shift+Enter |
 | Reopen the last closed tab (resume Claude or open a shell in its folder) | Cmd+Shift+T | not yet |
 | Reopen an earlier run's windows and tabs | Cmd+Shift+R | not yet |

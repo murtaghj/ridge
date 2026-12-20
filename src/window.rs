@@ -1602,6 +1602,11 @@ impl TermWindow {
                 self.refresh_link();
             },
             WindowEvent::KeyboardInput { event, .. } => {
+                // A held resize arrow accepts repeats independently of
+                // the one-shot shortcut and confirmation guards below.
+                if self.drag.is_idle() && self.resize_split_key(&event) {
+                    return WindowOutcome::Nothing;
+                }
                 if self.swallow_release == Some(event.physical_key) {
                     // Holding Enter after selecting a result must not submit
                     // another Enter to the program in the newly focused tab.

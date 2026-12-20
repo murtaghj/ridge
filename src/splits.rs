@@ -48,6 +48,7 @@ pub(crate) struct Divider {
     pub area: Rect,
     pub axis: Axis,
     pub bar: Rect,
+    share: u16,
     low: f32,
     high: f32,
 }
@@ -78,8 +79,19 @@ impl Divider {
         (x - self.axis.pos(self.area) - GAP * 0.5).clamp(self.low, self.high)
     }
     pub fn ratio(self, p: (f32, f32)) -> u16 {
-        ((self.position(p) / (self.axis.size(self.area) - GAP).max(1.) * 1000.).round() as u16)
-            .clamp(1, 999)
+        self.ratio_for(self.position(p))
+    }
+    fn ratio_for(self, length: f32) -> u16 {
+        ((length / (self.axis.size(self.area) - GAP).max(1.) * 1000.).round() as u16).clamp(1, 999)
+    }
+    fn nudge(self, step: f32) -> Option<(u8, u16)> {
+        // The painted bar is rounded to pixels. Using that position as
+        // the starting point makes opposite keystrokes drift off centre.
+        let length = (self.axis.size(self.area) - GAP) * f32::from(self.share) / 1000.;
+        let current = length.clamp(self.low, self.high);
+        let target = (current + step).clamp(self.low, self.high);
+        let ratio = self.ratio_for(target);
+        (ratio != self.ratio_for(current)).then_some((self.path, ratio))
     }
     pub fn guide(self, p: (f32, f32)) -> Rect {
         self.axis.slice(self.area, self.position(p), GAP)
@@ -217,6 +229,7 @@ impl Node {
                     path,
                     area,
                     axis: *axis,
+                    share: *share,
                     bar: axis.slice(area, x, GAP),
                     low,
                     high,
@@ -343,6 +356,31 @@ impl Layout {
     pub(crate) fn rect(&self, id: PaneId) -> Option<Rect> {
         self.panes.iter().find(|(p, _)| *p == id).map(|p| p.1)
     }
+
+    /// Move the innermost divider on this axis, whichever side has focus.
+    /// Dividers are placed parent first, so reversing the traversal finds
+    /// the same divider for opposite arrows even in a row of three panes.
+    pub(crate) fn nudge(
+        &self,
+        id: PaneId,
+        direction: Direction,
+        cell: [f32; 2],
+    ) -> Option<(u8, u16)> {
+        let (x, y) = self.rect(id)?.centre();
+        // Two columns and one row are roughly the same screen distance.
+        let (axis, step) = match direction {
+            Direction::Left => (Axis::Right, -2. * cell[0]),
+            Direction::Right => (Axis::Right, 2. * cell[0]),
+            Direction::Up => (Axis::Below, -cell[1]),
+            Direction::Down => (Axis::Below, cell[1]),
+        };
+        self.dividers
+            .iter()
+            .rev()
+            .find(|d| d.axis == axis && d.area.contains(x, y))?
+            .nudge(step)
+    }
+
     pub(crate) fn neighbour(&self, id: PaneId, d: Direction) -> Option<PaneId> {
         let r = self.rect(id)?;
         let transform = |r: Rect| {
@@ -462,6 +500,77 @@ mod tests {
         g.resize(None);
         assert_eq!(g, before);
     }
+    #[test]
+    fn arrow_steps_move_the_divider_and_keep_both_focus_and_other_column() {
+        let [a, b, c, d] = IDS;
+        let mut group = Group::team(&IDS, Right);
+        group.focus = d;
+        let before = group.clone();
+        let start = group.layout(AREA, MIN);
+        let cell = [8., 18.];
+        let change = start.nudge(d, Direction::Up, cell).unwrap();
+        assert_eq!(start.nudge(c, Direction::Up, cell), Some(change));
+        group.resize(Some(change));
+        let grid = group.layout(AREA, MIN);
+        assert_eq!(grid.rect(a), start.rect(a));
+        assert_eq!(grid.rect(b), start.rect(b));
+        assert_eq!(grid.rect(c).unwrap().h, start.rect(c).unwrap().h - 18.);
+        assert_eq!(grid.rect(d).unwrap().h, start.rect(d).unwrap().h + 18.);
+        group.resize(Some(grid.nudge(d, Direction::Down, cell).unwrap()));
+        assert_eq!(group.layout(AREA, MIN).panes, start.panes);
+
+        let change = start.nudge(d, Direction::Left, cell).unwrap();
+        assert_eq!(start.nudge(a, Direction::Left, cell), Some(change));
+        group.resize(Some(change));
+        let grid = group.layout(AREA, MIN);
+        // Saved ratios are in thousandths, so check the terminal columns.
+        let cols = |r: Rect| ((r.w - 2. * PAD[0]) / cell[0]).floor() as usize;
+        assert_eq!(
+            cols(grid.rect(d).unwrap()),
+            cols(start.rect(d).unwrap()) + 2
+        );
+        assert_eq!(group.focus, d);
+        group.resize(Some(grid.nudge(d, Direction::Right, cell).unwrap()));
+        assert_eq!(group, before);
+    }
+
+    #[test]
+    fn repeated_arrows_respect_minimums_and_can_reverse_from_the_limit() {
+        let [a, b, ..] = IDS;
+        let mut group = Group::team(&[a, b], Right);
+        let cell = [8., 18.];
+        for direction in [Direction::Right, Direction::Left] {
+            for _ in 0..100 {
+                let grid = group.layout(AREA, MIN);
+                assert!(grid.nudge(a, Direction::Down, cell).is_none());
+                if let Some(change) = grid.nudge(a, direction, cell) {
+                    group.resize(Some(change));
+                }
+            }
+            let grid = group.layout(AREA, MIN);
+            assert!(grid.nudge(a, direction, cell).is_none());
+            assert!(grid.panes.iter().all(|(_, r)| r.w >= MIN[0]));
+            let smaller = if direction == Direction::Right { b } else { a };
+            assert!(grid.rect(smaller).unwrap().w <= MIN[0] + 1.);
+        }
+    }
+
+    #[test]
+    fn reversing_an_arrow_in_the_middle_of_three_keeps_the_same_divider() {
+        let [a, b, c, ..] = IDS;
+        let mut group = Group::team(&[a, b], Right);
+        assert!(group.add(b, c, Right));
+        let area = Rect { w: 1800., ..AREA };
+        let grid = group.layout(area, MIN);
+        let cell = [8., 18.];
+        let left = grid.nudge(b, Direction::Left, cell).unwrap();
+        let right = grid.nudge(b, Direction::Right, cell).unwrap();
+        assert_eq!(left.0, right.0);
+        assert_ne!(left.0, grid.nudge(a, Direction::Left, cell).unwrap().0);
+        group.resize(Some(left));
+        assert_eq!(group.layout(area, MIN).rect(a), grid.rect(a));
+    }
+
     #[test]
     fn swapping_and_closing_keep_focus_until_its_leaf_is_removed() {
         let [a, b, c, d] = IDS;
