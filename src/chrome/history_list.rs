@@ -40,7 +40,8 @@ pub fn items(history: &[HistoryEntry], now: u64, east: i64) -> Vec<Item> {
     for (run, entry) in history.iter().enumerate() {
         let windows = &entry.snapshot.windows;
         let tabs: usize = windows.iter().map(|w| w.tabs.len()).sum();
-        let summary = if windows.len() > 1 { format!("{}, {}", count(windows.len(), "window"), count(tabs, "tab")) } else { count(tabs, "tab") };
+        let sessions = count(tabs, if windows.iter().any(|w| !w.splits.is_empty()) { "pane" } else { "tab" });
+        let summary = if windows.len() > 1 { format!("{}, {sessions}", count(windows.len(), "window")) } else { sessions };
         items.push(Item::Run { run, when: when(entry.saved_at, now, east), summary });
         for (window, snap) in windows.iter().enumerate() {
             for (tab, saved) in snap.tabs.iter().enumerate() {

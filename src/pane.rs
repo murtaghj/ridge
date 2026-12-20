@@ -61,7 +61,7 @@ impl Dimensions for GridSize {
 }
 
 /// Identifies a pane for its whole life, across tabs and windows.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PaneId(pub u64);
 
 impl PaneId {
@@ -73,6 +73,7 @@ impl PaneId {
 }
 
 pub struct Pane {
+    size: GridSize,
     id: PaneId,
     term: Arc<FairMutex<Term<EventProxy>>>,
     sender: EventLoopSender,
@@ -178,6 +179,7 @@ impl Pane {
         event_loop.spawn();
 
         Ok(Pane {
+            size,
             id,
             term,
             sender,
@@ -307,6 +309,8 @@ impl Pane {
 
     /// Resize the grid and tell the child (TIOCSWINSZ / SIGWINCH).
     pub fn resize(&mut self, size: GridSize) {
+        if self.size == size { return; }
+        self.size = size;
         // The program repaints for a new size (also when its tab moves to
         // a window of another size): that isn't an answer or new work.
         let changed = {

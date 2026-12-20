@@ -10,6 +10,7 @@ use crate::pane::PaneId;
 /// What picking a line does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    Pane(PaneId, crate::input::shortcuts::Action),
     GoTo(PaneId),
     /// Fold the team this tab leads, or unfold it.
     Fold(PaneId),

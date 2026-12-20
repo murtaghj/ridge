@@ -131,7 +131,7 @@ pub struct StripLayout {
 }
 
 /// What the strip shows besides tabs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StripExtras {
     /// In macOS full screen the traffic lights live in the system bar.
     pub fullscreen: bool,
@@ -139,13 +139,15 @@ pub struct StripExtras {
     pub waiting: usize,
     /// The tabs folded away into their team's lead: bit `i` for tab `i`.
     pub hidden: u128,
+    /// Only allocated for windows with more than 128 sessions.
+    pub hidden_tail: Vec<bool>,
     /// Room for team leads' chips, in front of their tabs.
     pub pills: Pills,
 }
 
 impl StripExtras {
     pub fn hides(&self, tab: usize) -> bool {
-        tab < 128 && self.hidden >> tab & 1 == 1
+        if tab < 128 { self.hidden >> tab & 1 == 1 } else { self.hidden_tail.get(tab - 128).copied().unwrap_or(false) }
     }
 }
 
@@ -774,7 +776,7 @@ mod tests {
     #[test]
     fn fullscreen_mac_reclaims_the_button_space_for_layout_and_hit_testing() {
         let extras = StripExtras { fullscreen: true, ..Default::default() };
-        let l = layout_strip(1360.0, 2, 0, None, MacOs, extras);
+        let l = layout_strip(1360.0, 2, 0, None, MacOs, extras.clone());
         assert_eq!(l.tabs[0].rect.x, M::PAD_R);
         assert!(l.window_buttons.is_empty());
         let y = l.tabs[0].rect.centre().1;
@@ -782,7 +784,7 @@ mod tests {
         assert_eq!(hit_test(&l, 4.0, y), StripHit::Empty);
         assert_eq!(drop_index(&l, 20.0), 0);
         let crowded = |e| layout_strip(960.0, 40, 0, None, MacOs, e).visible.len();
-        assert!(crowded(extras) > crowded(StripExtras::default()));
+        assert!(crowded(extras.clone()) > crowded(StripExtras::default()));
         assert_eq!(layout_strip(960.0, 1, 0, None, Linux, extras).window_buttons.len(), 3);
     }
 

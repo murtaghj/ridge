@@ -48,11 +48,22 @@ impl TermWindow {
         }
     }
 
-    pub(super) fn on_cursor_moved(&mut self, x: f64, y: f64) -> WindowOutcome {
+    pub(super) fn on_cursor_moved(&mut self, x: f64, y: f64, app: &AppCtx) -> WindowOutcome {
         if !self.drag.is_idle() {
-            return self.drag_motion(x, y);
+            return self.drag_motion(x, y, app);
         }
         let edge = self.resize_edge(x, y);
+        if !self.splits.visible.panes.is_empty() && !self.terminal_has_mouse() {
+            let p = (x as f32 / self.scale, y as f32 / self.scale);
+            if self.split_hover(p).is_some() || self.split_hover(self.pointer()).is_some() { self.window.request_redraw(); }
+            if p.1 >= StripMetrics::HEIGHT && self.pane_at(p) != self.active_id() {
+                self.mouse.pos = (x, y);
+                self.set_hover(None);
+                self.link = None;
+                self.set_cursor(edge.map(CursorIcon::from).or_else(|| self.split_hover(p)).unwrap_or_default());
+                return WindowOutcome::Nothing;
+            }
+        }
         let resting = if self.link.is_some() { CursorIcon::Pointer } else { CursorIcon::Default };
         self.set_cursor(edge.map_or(resting, CursorIcon::from));
         if edge.is_some() {
@@ -112,7 +123,8 @@ impl TermWindow {
             return None;
         }
         let (x, y) = self.mouse.pos;
-        let [ox, oy] = origin(self.scale);
+        if self.pane_at(self.pointer()) != self.active_id() { return None; }
+        let [ox, oy] = self.terminal_origin();
         if (x as f32) < ox || (y as f32) < oy {
             return None;
         }
@@ -156,6 +168,10 @@ impl TermWindow {
     }
 
     pub(super) fn on_mouse_input(&mut self, state: ElementState, button: MouseButton, app: &mut AppCtx) -> WindowOutcome {
+        if state == ElementState::Pressed && !self.pointer_in_strip() && !self.terminal_has_mouse()
+            && self.resize_edge(self.mouse.pos.0, self.mouse.pos.1).is_none() && self.split_press(button, app) {
+            return WindowOutcome::Nothing;
+        }
         if button == MouseButton::Left && state == ElementState::Pressed && !self.reporting_mouse()
             && !self.pointer_in_strip() && self.open_image_under_pointer() {
             return WindowOutcome::Nothing;
@@ -204,12 +220,13 @@ impl TermWindow {
         let hit = hit_test(&self.strip_layout(), lx, ly);
         match (button, hit) {
             (MouseButton::Right, StripHit::Tab(i) | StripHit::Close(i)) => {
-                self.open_tab_popup(i);
+                self.open_tab_popup(self.strip_target(i));
                 return;
             },
             (MouseButton::Left, StripHit::Tab(i)) => {
                 // Chrome selects on press; moving the pointer then drags.
-                self.change_tabs(app, |t| t.select(i));
+                let target = self.strip_target(i);
+                self.change_tabs(app, |t| t.select(target));
                 let tab_x = self.strip_layout().tabs[i].rect.x;
                 self.drag.press(i, lx, ly, tab_x);
                 self.set_hover(None);
@@ -258,8 +275,8 @@ impl TermWindow {
             return WindowOutcome::Nothing;
         }
         match (button, hit) {
-            (MouseButton::Left, StripHit::Close(i)) => self.request_close_tab(i, app),
-            (MouseButton::Middle, StripHit::Tab(i) | StripHit::Close(i)) => self.request_close_tab(i, app),
+            (MouseButton::Left, StripHit::Close(i)) => self.pane_action(self.tabs.get(i).expect("hit tab").id(), Action::CloseGroup, app),
+            (MouseButton::Middle, StripHit::Tab(i) | StripHit::Close(i)) => self.pane_action(self.tabs.get(i).expect("hit tab").id(), Action::CloseGroup, app),
             (MouseButton::Left, StripHit::KeepAwake) => WindowOutcome::ToggleKeepAwake,
             (MouseButton::Left, StripHit::NeedsYou) => WindowOutcome::OpenNeedsYou,
             (MouseButton::Left, StripHit::SearchTabs) => {
@@ -306,13 +323,13 @@ impl TermWindow {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn final_drag_motion(&mut self) -> Option<WindowOutcome> {
+    pub fn final_drag_motion(&mut self, app: &AppCtx) -> Option<WindowOutcome> {
         if self.drag.is_idle() { return None; }
         let pos = crate::platform::macos::drag_release_point(&self.window)?;
-        (pos != self.mouse.pos).then(|| self.drag_motion(pos.0, pos.1))
+        (pos != self.mouse.pos).then(|| self.drag_motion(pos.0, pos.1, app))
     }
 
-    fn drag_motion(&mut self, x: f64, y: f64) -> WindowOutcome {
+    fn drag_motion(&mut self, x: f64, y: f64, app: &AppCtx) -> WindowOutcome {
         self.mouse.pos = (x, y);
         if let Detaching::MovingSelf { origin, grab, .. } = self.detach {
             self.follow_pointer(origin, grab);
@@ -321,7 +338,7 @@ impl TermWindow {
         let (lx, ly) = self.pointer();
         let layout = self.strip_layout();
         match self.drag.motion(lx, ly, &layout) {
-            DragEffect::Detach { tab } => return self.detach_tab(tab),
+            DragEffect::Detach { tab } => return self.detach_tab(tab, app),
             DragEffect::Reattach { tab } => {
                 let was = std::mem::replace(&mut self.detach, Detaching::No);
                 self.window.request_redraw();
@@ -351,22 +368,14 @@ impl TermWindow {
         }
     }
 
-    fn detach_tab(&mut self, tab: usize) -> WindowOutcome {
+    fn detach_tab(&mut self, tab: usize, app: &AppCtx) -> WindowOutcome {
         let DragState::Detached { grab, .. } = self.drag.state() else { return WindowOutcome::Nothing };
         let can_position = self.window.inner_position().is_ok();
         self.window.request_redraw();
-        match detach_plan(self.tabs.len(), can_position) {
+        match detach_plan(self.tab_positions().len(), can_position) {
             DetachPlan::NewWindow => {
                 let at = self.follower_position(grab);
-                let Some(mut pane) = self.tabs.remove(tab) else { return WindowOutcome::Nothing };
-                pane.carry_name(self.names.get(&pane.id()).cloned());
-                self.forget(pane.id());
-                // The source keeps the drag (the OS sends it the pointer
-                // until release); the new window just follows.
-                let active = self.active_id();
-                if let Some(id) = active {
-                    self.after_external_change(id);
-                }
+                let Some(pane) = self.take_tab(tab, app) else { return WindowOutcome::Nothing };
                 self.detach = Detaching::Following { home: tab, grab };
                 WindowOutcome::TearOff { pane, at, follow: true }
             },
@@ -387,18 +396,6 @@ impl TermWindow {
                 WindowOutcome::Nothing
             },
         }
-    }
-
-    /// After tabs changed without change_tabs (a tab torn off mid-drag,
-    /// keeping the drag state): titles and focus for the new active tab.
-    fn after_external_change(&mut self, active: PaneId) {
-        if self.focused
-            && let Some(pane) = self.tabs.iter_mut().find(|p| p.id() == active) {
-                pane.report_focus(true);
-            }
-        // A hidden member may have become active on its own.
-        unfold_for(&mut self.teams, Some(active));
-        self.sync_window_title();
     }
 
     fn drag_release(&mut self, app: &AppCtx) -> WindowOutcome {
@@ -490,12 +487,16 @@ impl TermWindow {
 
     /// The grid cell under the pointer: (column, viewport row, side).
     fn cell_under_pointer(&self) -> (usize, usize, Side) {
+        self.cell_for(self.tabs.active_item())
+    }
+
+    fn cell_for(&self, pane: &Pane) -> (usize, usize, Side) {
         let grid = {
-            let term = self.tabs.active_item().term().lock();
+            let term = pane.term().lock();
             GridSize { cols: term.columns() as u16, rows: term.screen_lines() as u16, cell_w: 0, cell_h: 0 }
         };
         let (x, y) = self.mouse.pos;
-        pixel_to_cell(x, y, &self.cache.metrics(), origin(self.scale), grid)
+        pixel_to_cell(x, y, &self.cache.metrics(), self.pane_origin(pane.id()), grid)
     }
 
     /// A viewport cell as a grid point (accounts for scrollback position).
@@ -523,6 +524,9 @@ impl TermWindow {
             self.tabs.active_item_mut().last_interaction = Some(Instant::now());
         }
         if self.reporting_mouse() {
+            // A focus change or chrome action can consume a press. Never
+            // deliver its unmatched release to a different terminal.
+            if !pressed && self.mouse.reported_button != Some(kind) { return; }
             self.mouse.reported_button = pressed.then_some(kind);
             if let Some(bytes) = encode_mouse(kind, pressed, false, col, row, self.mods, self.term_mode()) {
                 self.tabs.active_item().write(bytes);
@@ -586,6 +590,11 @@ impl TermWindow {
     }
 
     pub(super) fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        let Some(id) = self.pane_at(self.pointer()) else { return };
+        if self.splits.wheel != Some(id) {
+            self.mouse.scroll_rest = 0.;
+            self.splits.wheel = Some(id);
+        }
         let cell_h = self.cache.metrics().height as f64;
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, y) => y as f64 * WHEEL_LINES,
@@ -596,11 +605,12 @@ impl TermWindow {
         if whole == 0 {
             return;
         }
-        self.tabs.active_item_mut().last_interaction = Some(Instant::now());
-        let mode = self.term_mode();
-        let pane = self.tabs.active_item();
-        if self.reporting_mouse() {
-            let (col, row, _) = self.cell_under_pointer();
+        let Some(i) = self.tabs.position(|p| p.id() == id) else { return };
+        self.tabs.get_mut(i).unwrap().last_interaction = Some(Instant::now());
+        let pane = self.tabs.get(i).unwrap();
+        let mode = *pane.term().lock().mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !self.mods.shift_key() {
+            let (col, row, _) = self.cell_for(pane);
             let kind = if whole > 0 { MouseButtonKind::WheelUp } else { MouseButtonKind::WheelDown };
             for _ in 0..whole.unsigned_abs() {
                 if let Some(bytes) = encode_mouse(kind, true, false, col, row, self.mods, mode) {

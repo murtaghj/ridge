@@ -410,7 +410,7 @@ impl App {
     fn jump_to(&mut self, pane: PaneId) {
         let Some(wid) = route(self.windows.iter().map(|(w, win)| (*w, win.pane_ids())), pane) else { return };
         if let Some(window) = self.windows.get_mut(&wid) {
-            window.select_pane(pane, &self.ctx);
+            window.jump_to_pane(pane, &self.ctx);
             window.focus();
         }
     }
@@ -887,7 +887,7 @@ impl ApplicationHandler<UserEvent> for App {
         let id = input_window(self.drag, id, is_keyboard(&event) || left_release(&event));
         #[cfg(target_os = "macos")]
         if left_release(&event)
-            && let Some(outcome) = self.windows.get_mut(&id).and_then(TermWindow::final_drag_motion) {
+            && let Some(outcome) = self.windows.get_mut(&id).and_then(|w| w.final_drag_motion(&self.ctx)) {
                 self.apply(event_loop, id, outcome);
             }
         let Some(window) = self.windows.get_mut(&id) else { return };

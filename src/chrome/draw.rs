@@ -674,7 +674,7 @@ fn centred(rect: Rect, size: f32) -> Rect {
 }
 
 /// Draw `icon` filling `at` (logical px), snapped to whole physical pixels.
-fn draw_icon(icon: Icon, at: Rect, colour: Rgba, scale: f32, cache: &mut GlyphCache, frame: &mut Frame) {
+pub(crate) fn draw_icon(icon: Icon, at: Rect, colour: Rgba, scale: f32, cache: &mut GlyphCache, frame: &mut Frame) {
     if let Some(g) = cache.icon(icon, at.w) {
         frame.glyphs.push(GlyphInstance::at(g, (at.x * scale).round(), (at.y * scale).round(), colour));
     }
@@ -1358,7 +1358,7 @@ fn list_line(cache: &mut GlyphCache, s: f32, runs: &[UiRun], size: f32, x: f32, 
 
 /// The same from `x`, returning its width in physical px.
 #[allow(clippy::too_many_arguments)]
-fn line(cache: &mut GlyphCache, s: f32, runs: &[UiRun], size: f32, x: f32, cy: f32, right: f32, glyphs: &mut Vec<GlyphInstance>) -> f32 {
+pub(crate) fn line(cache: &mut GlyphCache, s: f32, runs: &[UiRun], size: f32, x: f32, cy: f32, right: f32, glyphs: &mut Vec<GlyphInstance>) -> f32 {
     list_line(cache, s, runs, size, x, cy, right, false, glyphs) * s
 }
 

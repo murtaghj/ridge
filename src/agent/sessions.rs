@@ -186,6 +186,7 @@ pub fn shell_line(args: &[String]) -> Option<String> {
 pub struct WindowSnap {
     pub tabs: Vec<TabSnap>,
     pub teams: Vec<SavedTeam>,
+    pub splits: Vec<crate::splits::Group>,
     pub active: usize,
     /// Where the window was and how big.
     pub frame: Option<WindowFrame>,
@@ -364,6 +365,9 @@ fn to_value(snapshot: &Snapshot) -> Value {
                 })
                 .collect();
             let mut window = json!({ "active": w.active, "tabs": tabs, "frame": w.frame.map(|f| json!([f.x, f.y, f.w, f.h])) });
+            if !w.splits.is_empty() {
+                window["splits"] = json!({ "version": 1, "groups": w.splits });
+            }
             if !w.teams.is_empty() {
                 window["teams"] = json!({ "version": 1, "groups": w.teams });
             }
@@ -398,6 +402,8 @@ pub(super) fn from_value(value: &Value) -> Snapshot {
             let entries = w.get("tabs")?.as_array()?;
             let tabs: Vec<TabSnap> = entries.iter().filter_map(tab).collect();
             // If parsing skipped a tab, every following position could have shifted.
+            let splits = w.get("splits").filter(|_| entries.len() == tabs.len())
+                .and_then(|v| crate::splits::Group::read(v, &tabs)).unwrap_or_default();
             let teams = w.get("teams").filter(|_| entries.len() == tabs.len())
                 .and_then(|layout| SavedTeam::read(layout, tabs.len())).unwrap_or_default();
             let active = w.get("active").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -405,7 +411,7 @@ pub(super) fn from_value(value: &Value) -> Snapshot {
                 let n = |i: usize| f.get(i).and_then(Value::as_i64);
                 Some(WindowFrame { x: n(0)? as i32, y: n(1)? as i32, w: u32::try_from(n(2)?).ok()?, h: u32::try_from(n(3)?).ok()? })
             });
-            (!tabs.is_empty()).then(|| WindowSnap { active: active.min(tabs.len() - 1), tabs, frame, teams })
+            (!tabs.is_empty()).then(|| WindowSnap { active: active.min(tabs.len() - 1), tabs, frame, teams, splits })
         })
         .collect();
     Snapshot { windows }
@@ -439,7 +445,7 @@ pub fn offer_text(snapshot: &Snapshot) -> (String, String) {
         parts.push(count(windows, "window"));
     }
     if tabs > 1 {
-        parts.push(count(tabs, "tab"));
+        parts.push(count(tabs, if snapshot.windows.iter().any(|w| !w.splits.is_empty()) { "pane" } else { "tab" }));
     }
     if agents > 0 {
         let all_claude = snapshot.windows.iter().flat_map(|w| &w.tabs).filter_map(|t| t.agent.as_ref()).all(|a| a.agent == "claude");
@@ -603,7 +609,7 @@ impl Keeper {
     pub(crate) fn only_presentation_changed(&self, current: &Snapshot) -> bool {
         let saved = &self.saved.windows;
         current.windows.len() == saved.len() && current.windows.iter().zip(saved).all(|(a, b)| {
-            a.active == b.active && a.teams == b.teams && a.tabs.len() == b.tabs.len() &&
+            a.active == b.active && a.teams == b.teams && a.splits == b.splits && a.tabs.len() == b.tabs.len() &&
                 a.tabs.iter().zip(&b.tabs).all(|(new, old)| {
                     let TabSnap { cwd, agent, command, id, title: _, name } = new;
                     cwd == &old.cwd && agent == &old.agent && command == &old.command
@@ -644,6 +650,56 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_layout_round_trips_without_changing_launch_data() {
+        use crate::{pane::PaneId, splits::{Axis, Group}};
+        let base = json!({"windows":[{"tabs":[
+            {"id":11,"name":"Left","cwd":"/project","command":["git","status"]},
+            {"id":21,"cwd":"/project","agent":"claude","session":"xyz"},
+            {"id":31,"name":"Three"},{"id":41,"name":"Four"}
+        ]}]});
+        let flat = from_value(&base);
+        let mut snap = flat.clone();
+        let mut group = Group::team(&[PaneId(11),PaneId(21)], Axis::Right);
+        group.resize(Some((1, 634)));
+        group.zoom = true;
+        snap.windows[0].splits.push(group);
+        assert!(offer_text(&snap).1.contains("4 panes"));
+        assert_eq!(from_json(&to_json(&snap)), snap);
+        let mut keeper = Keeper::new(flat.clone());
+        keeper.answer();
+        assert!(!keeper.only_presentation_changed(&snap));
+        let mut old = to_value(&snap);
+        let splits = old["windows"][0].as_object_mut().unwrap().remove("splits").unwrap();
+        assert_eq!(from_value(&old), flat);
+        let good = &splits["groups"][0];
+        for invalid in [
+            json!({"version":2,"groups":[good]}),
+            json!({"version":1,"groups":[good,good]}),
+            json!({"version":1,"groups":[{"root":{"Pane":11},"focus":11,"zoom":true}]}),
+        ] {
+            let mut bad = base.clone();
+            bad["windows"][0]["splits"] = invalid;
+            assert_eq!(from_value(&bad), flat);
+        }
+        for (path, value) in [
+            ("/groups/0/root/Pair/children/0/Pane", 99),
+            ("/groups/0/root/Pair/children/1/Pane", 11),
+            ("/groups/0/root/Pair/share", 0),
+            ("/groups/0/root/Pair/share", 1001),
+            ("/groups/0/focus", 31),
+        ] {
+            let mut bad = to_value(&snap);
+            *bad["windows"][0]["splits"].pointer_mut(path).unwrap() = json!(value);
+            assert_eq!(from_value(&bad), flat);
+        }
+        let mut duplicate = to_value(&snap);
+        duplicate["windows"][0]["tabs"][2]["id"] = json!(11);
+        let window = &from_value(&duplicate).windows[0];
+        assert_eq!(window.tabs.len(), 4);
+        assert!(window.splits.is_empty());
+    }
 
     #[test]
     fn team_layout_survives_history_and_changes_force_a_durable_save() {

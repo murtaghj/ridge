@@ -67,6 +67,31 @@ below the tab strip. Opening Needs You should cover the preview.
    `ridge commands`, verify the failed exit status, and check you can
    expand the previous block to see the word “sample”.
 
+## Check split panes
+
+Use a disposable profile for the restart check. These steps use the
+[platform shortcuts](../README.md#shortcuts) and local commands.
+
+1. Split right, split below, move left and split below again. In each
+   terminal run `echo "$RIDGE_PANE"` and `stty size`. Confirm four distinct
+   IDs and one tab. Try adding a fifth pane. The original four must stay
+   open. Shrink and enlarge the window and check the same IDs again.
+2. Start `cat` in one pane and leave a draft there. In a second run
+   `ridge ask "Which layouts?" "Laptop" "All sizes"`. In a third run
+   `ridge status failed "Layout test failed"`. Check the amber question
+   and red failure together. Answer in Needs You. The answer must appear
+   only in the asking shell. The failure should remain visible.
+3. Drag a divider, press Esc before releasing and check the original
+   sizes. Repeat without Esc and confirm the new sizes. Drag a pane
+   header onto a sibling, then onto the tab strip. Move the remaining
+   split to its own window and back. Check the draft and IDs again.
+4. Zoom one pane, quit and reopen the saved run. Check focus, zoom,
+   names and proportions after restoring the grid. Close the tab with
+   its ×. Check the pane count, press Enter and verify the card stays
+   up. Cancel and close just one pane using its header.
+5. With a team, choose **Show team side by side**, then **Return to
+   separate tabs**. Verify the original roles with `ridge whoami --json`.
+
 ## Check teams and shared checkouts
 
 1. In a disposable profile, open a shell and run `ridge tab new --team

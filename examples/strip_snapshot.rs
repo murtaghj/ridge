@@ -110,7 +110,7 @@ fn main() {
     let hidden = if folded { 0b1110 } else { 0 };
     let waiting = std::env::var("RIDGE_SNAPSHOT_WAITING").ok().and_then(|n| n.parse().ok()).unwrap_or(if fixture == "shared" { 1 } else if agents && !suggestions { 2 } else { 0 });
     let platform = if std::env::var("RIDGE_SNAPSHOT_LINUX").is_ok() { Platform::Linux } else { Platform::current() };
-    let layout = layout_strip(width, n, active, hovered_tab, platform, ridge::chrome::strip::StripExtras { fullscreen: false, waiting, hidden, pills: { let mut p = ridge::chrome::strip::Pills::default(); if let Some(m) = marks.first() { p.push(0, ridge::chrome::strip::chip_width(m)); } p } });
+    let layout = layout_strip(width, n, active, hovered_tab, platform, ridge::chrome::strip::StripExtras { fullscreen: false, waiting, hidden, hidden_tail: vec![], pills: { let mut p = ridge::chrome::strip::Pills::default(); if let Some(m) = marks.first() { p.push(0, ridge::chrome::strip::chip_width(m)); } p } });
     use ridge::chrome::draw::{TabIcon, tab_icon};
     use ridge::render::icons::Icon;
     use ridge::agent::status::{Mark, Status};

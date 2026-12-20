@@ -23,6 +23,15 @@ pub enum Action {
     SearchTabs,
     ViewOutput,
     ViewCommands,
+    Split(crate::splits::Axis),
+    PaneFocus(crate::splits::Direction),
+    ZoomPane,
+    BalancePanes,
+    DetachPane,
+    Unsplit,
+    SplitTeam,
+    JoinNext,
+    CloseGroup,
     CheckUpdates,
     /// 0–7 select that tab; 8 selects the last tab (like Chrome's 9).
     SelectTab(usize),
@@ -48,6 +57,9 @@ pub const FONT_MAX_PT: f32 = 48.0;
 /// arrives as `1`; shifted characters are accepted too, for callers that
 /// can't.
 pub fn match_shortcut(key: &Key, mods: ModifiersState, is_macos: bool) -> Option<Action> {
+    if *key == Key::Named(NamedKey::Enter) && mods == if is_macos { ModifiersState::SUPER } else { ModifiersState::CONTROL | ModifiersState::SHIFT } {
+        return Some(Action::ZoomPane);
+    }
     let other = mods.super_key() || mods.alt_key();
     if let Key::Named(NamedKey::Tab) = key {
         // Literally Ctrl+Tab everywhere (Cmd+Tab is the macOS app switcher).
@@ -77,6 +89,7 @@ pub fn match_shortcut(key: &Key, mods: ModifiersState, is_macos: bool) -> Option
     // On macOS, Cmd+Shift+letter is its own set of shortcuts.
     if shift {
         return match c.as_str() {
+            "d" => Some(Action::Split(crate::splits::Axis::Below)),
             "a" => Some(Action::NeedsYou),
             "p" => Some(Action::SearchTabs),
             "o" => Some(Action::ViewOutput),
@@ -92,6 +105,8 @@ pub fn match_shortcut(key: &Key, mods: ModifiersState, is_macos: bool) -> Option
         "p" if !is_macos => Some(Action::SearchTabs),
         "o" if !is_macos => Some(Action::ViewOutput),
         "k" if !is_macos => Some(Action::ViewCommands),
+        "d" => Some(Action::Split(crate::splits::Axis::Right)),
+        "e" if !is_macos => Some(Action::Split(crate::splits::Axis::Below)),
         "j" => Some(Action::JumpToWaiting),
         "f" => Some(Action::Find),
         "g" => Some(Action::FindNext),
@@ -114,6 +129,19 @@ mod tests {
     const SUPER: ModifiersState = ModifiersState::SUPER;
     const CTRL: ModifiersState = ModifiersState::CONTROL;
     const SHIFT: ModifiersState = ModifiersState::SHIFT;
+
+    #[test]
+    fn split_keys_leave_shell_control_sequences_alone() {
+        use crate::splits::Axis;
+        for (mac, mods, below) in [(true, SUPER, "d"), (false, CTRL | SHIFT, "e")] {
+            assert_eq!(match_shortcut(&ch("d"), mods, mac), Some(Action::Split(Axis::Right)));
+            assert_eq!(match_shortcut(&ch(below), mods | SHIFT, mac), Some(Action::Split(Axis::Below)));
+            assert_eq!(match_shortcut(&named(NamedKey::Enter), mods, mac), Some(Action::ZoomPane));
+            for key in [ch("d"), ch("e"), named(NamedKey::Enter)] {
+                assert_eq!(match_shortcut(&key, CTRL, mac), None);
+            }
+        }
+    }
 
     fn ch(s: &str) -> Key {
         Key::Character(s.into())

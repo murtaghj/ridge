@@ -91,7 +91,15 @@ pub fn menus() -> Vec<Menu> {
                 item("Reopen Closed Tab", "t", CMD | SHIFT, Run(Action::ReopenTab)),
                 item("Reopen Earlier Windows…", "r", CMD | SHIFT, Run(Action::ReopenEarlier)),
                 Separator,
-                item("Close Tab", "w", CMD, Run(Action::CloseTab)),
+                item("Split Right", "d", CMD, Run(Action::Split(crate::splits::Axis::Right))),
+                item("Split Below", "d", CMD | SHIFT, Run(Action::Split(crate::splits::Axis::Below))),
+                plain("Zoom Pane", Run(Action::ZoomPane)),
+                plain("Balance Panes", Run(Action::BalancePanes)),
+                plain("Move Pane to New Tab", Run(Action::DetachPane)),
+                plain("Show Team Side by Side", Run(Action::SplitTeam)),
+                plain("Return to Separate Tabs", Run(Action::Unsplit)),
+                Separator,
+                item("Close Pane or Tab", "w", CMD, Run(Action::CloseTab)),
             ],
         },
         Menu {
@@ -193,6 +201,9 @@ mod tests {
         for action in [
             Action::NewWindow,
             Action::NewTab,
+            Action::Split(crate::splits::Axis::Right),
+            Action::Split(crate::splits::Axis::Below),
+            Action::ZoomPane,
             Action::ReopenTab,
             Action::ReopenEarlier,
             Action::CloseTab,
@@ -221,7 +232,11 @@ mod tests {
         for (title, key, mods, command) in items() {
             let Command::Run(action) = command else { continue };
             if key.is_empty() {
-                assert!(matches!(action, Action::CheckUpdates | Action::TakeBackApprovals | Action::NewAgent(_)), "{title} has a shortcut");
+                // Zoom is handled in split terminals only. A global menu
+                // equivalent would take Cmd+Enter from ordinary shells.
+                assert!(matches!(action, Action::CheckUpdates | Action::TakeBackApprovals | Action::NewAgent(_)
+                    | Action::ZoomPane | Action::BalancePanes | Action::DetachPane | Action::SplitTeam | Action::Unsplit),
+                    "missing menu shortcut for {title}");
                 continue;
             }
             let mut state = ModifiersState::empty();

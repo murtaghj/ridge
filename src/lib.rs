@@ -17,6 +17,7 @@ pub mod platform;
 pub mod procinfo;
 pub mod render;
 pub mod shell;
+pub mod splits;
 pub mod tabs;
 pub mod theme;
 mod updates;

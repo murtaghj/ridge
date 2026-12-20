@@ -10,6 +10,8 @@ use crate::pane::PaneId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseScope {
     Tab(PaneId),
+    Split(PaneId, usize),
+    Pane(PaneId),
     /// A program requested a new shell, optionally with a command.
     RequestedTab { from: PaneId, run: bool },
     ShareTeam(PaneId),
@@ -164,6 +166,8 @@ pub fn card_text(card: &ConfirmCard) -> (String, String) {
     }
     let heading = match card.scope {
         CloseScope::Tab(_) => "Close this tab?",
+        CloseScope::Pane(_) => "Close this pane?",
+        CloseScope::Split(_, n) => return (format!("Close all {n} panes?"), "This will end every session in this split tab.".into()),
         CloseScope::Window => "Close this window?",
         CloseScope::App => "Quit Ridge?",
         CloseScope::ShareTeam(_) => return ("Share status within this team?".into(), card.programs.join("\n")),
@@ -221,7 +225,12 @@ pub fn card_response(scope: CloseScope, input: CardInput) -> CardResponse {
             Escape | CancelButton | ClickOutside => CardResponse::Cancel,
             Enter => CardResponse::Ignore,
         },
-        CloseScope::Tab(_) | CloseScope::Window | CloseScope::App => match input {
+        CloseScope::Split(..) => match input {
+            ConfirmButton => CardResponse::Confirm,
+            Enter => CardResponse::Ignore,
+            Escape | CancelButton | ClickOutside => CardResponse::Cancel,
+        },
+        CloseScope::Tab(_) | CloseScope::Pane(_) | CloseScope::Window | CloseScope::App => match input {
             Enter | ConfirmButton => CardResponse::Confirm,
             Escape | CancelButton | ClickOutside => CardResponse::Cancel,
         },
@@ -280,8 +289,8 @@ pub fn confirm_label(scope: CloseScope) -> &'static str {
         CloseScope::SessionNotice { history: false } => "OK",
         CloseScope::RestoreSessions | CloseScope::History => "Reopen",
         CloseScope::AddonInstalled | CloseScope::AddonFailed => "OK",
-        CloseScope::Team(_) => "Close all",
-        CloseScope::Tab(_) | CloseScope::Window => "Close",
+        CloseScope::Team(_) | CloseScope::Split(..) => "Close all",
+        CloseScope::Tab(_) | CloseScope::Pane(_) | CloseScope::Window => "Close",
     }
 }
 
@@ -450,6 +459,17 @@ mod tests {
         let card = ConfirmCard { scope: CloseScope::RestoreSessions, programs: vec!["Reopen 2 Claude sessions?".into(), "ridge, atlas".into()] };
         assert_eq!(card_text(&card), ("Reopen 2 Claude sessions?".to_string(), "ridge, atlas".to_string()));
         assert_eq!((cancel_label(card.scope), confirm_label(card.scope)), ("Not now", "Reopen"));
+    }
+
+    #[test]
+    fn closing_a_split_counts_sessions_and_requires_a_deliberate_click() {
+        let scope = CloseScope::Split(PaneId(4), 3);
+        let card = ConfirmCard { scope, programs: vec![] };
+        assert_eq!(card_text(&card).0, "Close all 3 panes?");
+        assert_eq!(confirm_label(scope), "Close all");
+        assert_eq!(card_response(scope, CardInput::Enter), CardResponse::Ignore);
+        assert_eq!(card_response(scope, CardInput::Escape), CardResponse::Cancel);
+        assert_eq!(card_response(scope, CardInput::ConfirmButton), CardResponse::Confirm);
     }
 
     #[test]

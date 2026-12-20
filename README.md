@@ -125,18 +125,42 @@ installation path or owner.
 A **Standalone** Codex tab needs answers in Codex. See [Codex](#codex) for
 supported versions and how to connect. See [Shortcuts](#shortcuts) for Linux keys.
 
+## Split panes
+
+To put two running agents together, right-click the first tab and choose
+**Join next tab on right**. To start with a fresh shell in the same folder,
+choose **Split right** or **Split below**. A tab can hold up to four panes.
+
+Each pane has its own terminal, scrollback, agent status and context meter.
+Click a pane or use Option + arrows (Alt on Linux) to move focus. The wheel
+scrolls under the pointer. Typing goes to the focused pane. After a jump to
+a waiting session in the same window, Esc takes you back to your split.
+
+- Drag a divider to resize. Release to apply, or press Esc to cancel.
+- Drag a pane header onto another pane to swap them, or onto the tab strip
+  to give that session its own tab. Drag the tab itself to move the group.
+- Use the header menu to balance the panes or separate them. Zoom keeps
+  the other sessions running. If the window gets too small, Ridge shows
+  the focused pane until there is room for the layout again.
+- The × in a pane header closes that pane. The × on the tab asks before
+  closing the whole group. Reopening a saved run restores its layout,
+  divider positions, focus and zoom. Reopening one session opens it alone.
+
 ## Shortcuts
 
 | Action | macOS | Linux |
 |---|---|---|
 | New tab (in the current folder) | Cmd+T | Ctrl+Shift+T |
+| Split right / below | Cmd+D / Cmd+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E |
+| Move between panes | Option + arrow | Alt + arrow |
+| Zoom pane / restore layout | Cmd+Enter | Ctrl+Shift+Enter |
 | Reopen the last closed tab (resume Claude or open a shell in its folder) | Cmd+Shift+T | not yet |
 | Reopen an earlier run's windows and tabs | Cmd+Shift+R | not yet |
 | Find in the tab's text | Cmd+F | Ctrl+Shift+F |
 | View recent output | Cmd+Shift+O | Ctrl+Shift+O |
 | Browse command output | Cmd+Shift+K | Ctrl+Shift+K |
 | Next match (older) / previous | Cmd+G / Cmd+Shift+G | Ctrl+Shift+G |
-| Close tab | Cmd+W | Ctrl+Shift+W |
+| Close focused pane or single tab | Cmd+W | Ctrl+Shift+W |
 | New window | Cmd+N | Ctrl+Shift+N |
 | Search open tabs | Cmd+Shift+P | Ctrl+Shift+P |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
@@ -711,6 +735,9 @@ team together:
   Going to a folded-away member unfolds its team.
 - Point at a folded team's dots for the list of members and their states;
   click one to go there.
+- Right-click a team tab and choose **Show team side by side** to see up
+  to four of its terminals in one tab. Additional members keep their tabs.
+  Separating the panes keeps team membership intact.
 - Right-click a tab for Go to lead, Leave team, Fold team and Close.
 - Closing a lead asks: "Close all" or "Lead only" (its members carry on
   as ordinary tabs).

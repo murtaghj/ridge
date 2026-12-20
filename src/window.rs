@@ -6,6 +6,7 @@ mod output;
 #[cfg(unix)]
 mod awareness;
 mod pointer;
+mod split;
 mod sessions;
 mod viewport;
 
@@ -175,13 +176,24 @@ fn adopt_carried_name(names: &mut HashMap<PaneId, String>, pane: &mut Pane) {
     }
 }
 
+/// A single strip item in transit. Keep all live PTYs and the layout
+/// together, including when a torn-off window returns mid-gesture.
+pub struct MovingTab {
+    panes: Vec<Pane>,
+    group: Option<crate::splits::Group>,
+    teams: Vec<crate::agent::teams::SavedTeam>,
+}
+
+impl MovingTab {
+    pub fn id(&self) -> PaneId { self.panes[0].id() }
+}
+
 /// What a new window starts with.
-#[allow(clippy::large_enum_variant)] // built once per window; boxing a Pane would touch every caller
 pub enum FirstTab {
     /// A new shell, in this folder (home if `None`).
     Spawn(Option<PathBuf>),
     /// A tab moved from another window.
-    Move(Pane),
+    Move(MovingTab),
 }
 
 /// What a window asks [`crate::app::App`] to do after an event.
@@ -192,9 +204,9 @@ pub enum WindowOutcome {
     NewWindow { cwd: Option<PathBuf> },
     /// A tab dragged out into a new window at `at` (the system places it
     /// if `None`). `follow`: the new window follows the drag until release.
-    TearOff { pane: Pane, at: Option<PhysicalPosition<i32>>, follow: bool },
+    TearOff { pane: MovingTab, at: Option<PhysicalPosition<i32>>, follow: bool },
     /// A tab dropped onto another window's strip.
-    MoveTab { pane: Pane, to: WindowId, index: usize },
+    MoveTab { pane: MovingTab, to: WindowId, index: usize },
     /// Move the window following the drag (outer position, screen px).
     MoveDragged { to: PhysicalPosition<i32> },
     /// The drag ended at `global` (screen px) with the moving window's tab
@@ -302,12 +314,14 @@ pub struct TermWindow {
     renderer: Renderer,
     cache: GlyphCache,
     tabs: Tabs<Pane>,
+    splits: split::Splits,
     titles: HashMap<PaneId, TabTitle>,
     last_poll: HashMap<PaneId, Instant>,
     title_due: HashMap<PaneId, Instant>,
     mouse: MouseState,
     mods: ModifiersState,
     focused: bool,
+    reported_focus: Option<PaneId>,
     scale: f32,
     hover: Option<StripHit>,
     /// The cursor icon set on the window (resize arrows on Linux edges).
@@ -453,22 +467,26 @@ impl TermWindow {
             },
         };
         let size = grid_size(px, &cache.metrics(), scale, StripMetrics::HEIGHT);
-        let mut pane = match first {
-            FirstTab::Spawn(cwd) => Pane::spawn(size, app.proxy.clone(), None, cwd.as_deref())
-                .map_err(|e| format!("could not start the shell: {e}"))?,
-            FirstTab::Move(mut pane) => {
-                pane.resize(size);
-                pane
+        let MovingTab { mut panes, group, teams } = match first {
+            FirstTab::Spawn(cwd) => MovingTab {
+                panes: vec![Pane::spawn(size, app.proxy.clone(), None, cwd.as_deref())
+                    .map_err(|e| format!("could not start the shell: {e}"))?],
+                group: None,
+                teams: Vec::new(),
             },
+            FirstTab::Move(item) => item,
         };
-        let id = pane.id();
         let mut names = HashMap::new();
-        adopt_carried_name(&mut names, &mut pane);
+        for pane in &mut panes { adopt_carried_name(&mut names, pane); }
+        let mut tabs = Tabs::new(panes.remove(0));
+        for pane in panes { tabs.insert(tabs.len(), pane); }
         let mut w = TermWindow {
             window,
             renderer,
             cache,
-            tabs: Tabs::new(pane),
+            tabs,
+            splits: Default::default(),
+            reported_focus: None,
             titles: HashMap::new(),
             last_poll: HashMap::new(),
             title_due: HashMap::new(),
@@ -523,7 +541,14 @@ impl TermWindow {
             tip: Default::default(),
             title_widths: Default::default(),
         };
-        w.poll_title(id, &app.home);
+        let ids: Vec<_> = w.pane_ids().collect();
+        if let Some(g) = group {
+            w.teams.restore(&teams, &ids.iter().copied().map(Some).collect::<Vec<_>>());
+            w.splits.groups.push(g);
+        }
+        w.tabs.select(0);
+        w.layout_panes();
+        for id in ids { w.poll_title(id, &app.home); }
         w.sync_window_title();
         w.window.request_redraw();
         Ok(w)
@@ -554,20 +579,46 @@ impl TermWindow {
     }
 
     /// Remove tab `i` to move it elsewhere. The window may be left empty.
-    pub fn take_tab(&mut self, i: usize, app: &AppCtx) -> Option<Pane> {
-        let mut pane = self.change_tabs(app, |t| t.remove(i))?;
-        pane.carry_name(self.names.get(&pane.id()).cloned());
-        self.forget(pane.id());
-        Some(pane)
+    pub fn take_tab(&mut self, i: usize, app: &AppCtx) -> Option<MovingTab> {
+        let id = self.tabs.get(i)?.id();
+        let group = self.splits.group(id).cloned();
+        let mut ids = group.as_ref().map_or_else(|| vec![id], crate::splits::Group::ids);
+        if ids.iter().any(|&id| !self.contains(id)) { return None; }
+        // Put the focused session first for adoption in a fresh window.
+        if let Some(g) = &group {
+            ids.sort_by_key(|id| *id != g.focus);
+            self.splits.groups.retain(|g| !g.contains(id));
+        }
+        let teams = self.teams.snapshot(ids.iter().copied());
+        if self.reported_focus.is_some_and(|p| ids.contains(&p)) { self.report_to(None); }
+        let mut panes: Vec<_> = self.change_tabs(app, |tabs| ids.iter().filter_map(|id| {
+            let index = tabs.position(|p| p.id() == *id)?;
+            tabs.remove(index)
+        }).collect());
+        for pane in &mut panes {
+            pane.carry_name(self.names.get(&pane.id()).cloned());
+            self.forget(pane.id());
+        }
+        Some(MovingTab { panes, group, teams })
     }
 
     /// Add a tab moved from another window at `i`, sized to this window.
-    pub fn insert_tab(&mut self, i: usize, mut pane: Pane, app: &AppCtx) {
-        pane.resize(self.grid());
-        let id = pane.id();
-        adopt_carried_name(&mut self.names, &mut pane);
-        self.change_tabs(app, |t| t.insert(i, pane));
-        self.poll_title(id, &app.home);
+    pub fn insert_tab(&mut self, i: usize, item: MovingTab, app: &AppCtx) {
+        let MovingTab { mut panes, group, teams } = item;
+        for pane in &mut panes { adopt_carried_name(&mut self.names, pane); }
+        let ids: Vec<_> = panes.iter().map(Pane::id).collect();
+        if let Some(g) = group {
+            self.teams.restore(&teams, &ids.iter().copied().map(Some).collect::<Vec<_>>());
+            self.splits.groups.push(g);
+        } else {
+            panes[0].resize(self.grid());
+        }
+        self.change_tabs(app, |t| {
+            let index = i.min(t.len());
+            for (offset, pane) in panes.into_iter().enumerate() { t.insert(index + offset, pane); }
+            t.select(index);
+        });
+        for id in ids { self.poll_title(id, &app.home); }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -575,7 +626,7 @@ impl TermWindow {
     }
 
     /// Remove the tab holding pane `id`, to move it to another window.
-    pub fn take_pane(&mut self, id: PaneId, app: &AppCtx) -> Option<Pane> {
+    pub fn take_pane(&mut self, id: PaneId, app: &AppCtx) -> Option<MovingTab> {
         let i = self.tabs.position(|p| p.id() == id)?;
         self.take_tab(i, app)
     }
@@ -600,8 +651,8 @@ impl TermWindow {
 
     /// Only a single-tab window moves itself. A tab opened mid-gesture
     /// must never be carried along in place of the one we grabbed.
-    pub fn take_only_tab(&mut self, app: &AppCtx) -> Option<Pane> {
-        if self.tabs.len() != 1 { return None; }
+    pub fn take_only_tab(&mut self, app: &AppCtx) -> Option<MovingTab> {
+        if self.tab_positions().len() != 1 { return None; }
         self.take_tab(0, app)
     }
 
@@ -691,6 +742,7 @@ impl TermWindow {
 
     /// Run title re-checks that are due.
     pub fn run_due(&mut self, now: Instant, app: &AppCtx) {
+        self.sync_terminal_focus();
         self.apply_drag_position();
         let memory = app.inbox.memory().filter(|_| app.inbox.memory_error.is_none());
         for pane in self.tabs.iter_mut() {
@@ -794,21 +846,19 @@ impl TermWindow {
         for (k, mark) in self.team_marks(order, &self.drawn_icons).iter().enumerate() {
             pills.push(k, crate::chrome::strip::chip_width(mark));
         }
+        let active = self.strip_active();
+        let hidden = |&i: &usize| {
+            i != active && self.tabs.get(i).is_some_and(|p| {
+                self.split_tab(p.id()) != p.id() || self.teams.is_hidden(p.id())
+            })
+        };
         StripExtras {
             fullscreen: self.window.fullscreen().is_some(),
             waiting: self.board_waiting,
-            hidden: self.hidden_mask(order),
+            hidden: order.iter().take(128).enumerate().fold(0, |bits, (k, i)| bits | u128::from(hidden(i)) << k),
+            hidden_tail: order.iter().skip(128).map(hidden).collect(),
             pills,
         }
-    }
-
-    /// Which of the tabs, shown in `order`, are folded into their lead.
-    fn hidden_mask(&self, order: &[usize]) -> u128 {
-        let active = self.tabs.active();
-        order.iter().enumerate().take(128).fold(0, |mask, (k, &i)| {
-            let hidden = i != active && self.tabs.get(i).is_some_and(|p| self.teams.is_hidden(p.id()));
-            mask | u128::from(hidden) << k
-        })
     }
 
     /// Each tab's place in a team, for the tabs shown in `order`.
@@ -861,6 +911,10 @@ impl TermWindow {
     /// Fold the team tab `i` leads, or unfold it.
     fn toggle_fold(&mut self, i: usize, app: &AppCtx) {
         let Some(lead) = self.tabs.get(i).map(Pane::id) else { return };
+        if self.splits.group(lead).is_some() {
+            self.pane_action(lead, Action::Unsplit, app);
+            return;
+        }
         if !self.teams.toggle_fold(lead) {
             return;
         }
@@ -878,7 +932,8 @@ impl TermWindow {
             .iter()
             .map(|pane| {
                 let status = pane.status();
-                let title = self.titles.get(&pane.id()).cloned().unwrap_or_else(placeholder_title).to_string();
+                let title = self.splits.title(pane.id(), &self.names, &self.titles,
+                    self.titles.get(&pane.id()).cloned().unwrap_or_else(placeholder_title).to_string());
                 AgentRow {
                     task: status.agent().zip(status.session_title().or_else(|| pane.osc_title())).and_then(|(agent, osc)| crate::procinfo::task_text(agent, osc)),
                     granted: self.grants.held(pane.id(), now).into_iter().next(),
@@ -920,6 +975,13 @@ impl TermWindow {
     }
 
     /// Make `id`'s tab the active one. False if it isn't in this window.
+    pub(crate) fn jump_to_pane(&mut self, id: PaneId, app: &AppCtx) {
+        let previous = self.active_id()
+            .filter(|p| *p != id && (self.splits.group(id).is_some() || self.splits.group(*p).is_some()))
+            .map(|p| (p, self.splits.group(p).is_some_and(|g| g.zoom)));
+        if self.select_pane(id, app) { self.splits.back = previous; }
+    }
+
     pub fn select_pane(&mut self, id: PaneId, app: &AppCtx) -> bool {
         let Some(i) = self.tabs.position(|p| p.id() == id) else { return false };
         self.change_tabs(app, |t| t.select(i));
@@ -1019,10 +1081,16 @@ impl TermWindow {
         menu.layout(self.window.inner_size().to_logical(self.scale as f64))
     }
 
-    /// Input while the earlier-runs table is open: all of it is the
-    /// table's, except what the window itself must still see.
+    /// Keep pane menus near their header and inside the window.
     fn popup_layout(&self, popup: &crate::chrome::popup::Popup) -> crate::chrome::popup::PopupLayout {
-        crate::chrome::popup::layout(self.window.inner_size().to_logical(self.scale as f64), popup)
+        let size = self.window.inner_size().to_logical(self.scale as f64);
+        let mut layout = crate::chrome::popup::layout(size, popup);
+        if let Some(y) = self.splits.popup_y {
+            let dy = y.min(size.height - layout.panel.h - 6.).max(layout.panel.y) - layout.panel.y;
+            layout.panel.y += dy;
+            for row in &mut layout.rows { row.y += dy; }
+        }
+        layout
     }
 
     /// The menu for the folded team tab `i` leads.
@@ -1042,6 +1110,7 @@ impl TermWindow {
             .collect();
         // Under the pill it hangs from.
         let x = self.chip_of(i).map_or(self.strip_layout().tabs[i].rect.x, |chip| chip.x);
+        self.splits.popup_y = None;
         self.popup = Some(Popup { kind: Kind::Hover(i), lines: team_lines(lead, &members), x, hovered: None });
         self.window.request_redraw();
     }
@@ -1060,6 +1129,9 @@ impl TermWindow {
             }
             lines
         };
+        let mut lines = lines;
+        self.split_lines(id, &mut lines);
+        self.splits.popup_y = Some(self.pointer().1);
         self.popup = Some(Popup { kind: Kind::Context, lines, x: self.pointer().0, hovered: None });
         self.window.request_redraw();
     }
@@ -1068,6 +1140,7 @@ impl TermWindow {
         use crate::chrome::popup::Act;
         let at = |id: PaneId, tabs: &Tabs<Pane>| tabs.position(|p| p.id() == id);
         match act {
+            Act::Pane(id, action) => return self.pane_action(id, action, app),
             Act::GoTo(id) => {
                 if let Some(i) = at(id, &self.tabs) {
                     self.change_tabs(app, |t| t.select(i));
@@ -1184,7 +1257,7 @@ impl TermWindow {
             let folder = status.session_cwd().map(Path::new).or_else(|| self.cwds.get(&id).map(PathBuf::as_path))
                 .map(|cwd| crate::chrome::tip::home_relative(cwd, &app.home)).unwrap_or(title.folder);
             let shared = app.checkouts.shared.as_ref().and_then(|s| s.count(id));
-            TabRow { id, title: title.program, agent: agent.into(), shared, folder, last_interaction: pane.last_interaction }
+            TabRow { id, title: self.splits.title(id, &self.names, &self.titles, title.program), agent: agent.into(), shared, folder, last_interaction: pane.last_interaction }
         }).collect();
         menu.refresh(tabs, self.tabs.active_item().id(), self.window.inner_size().height as f32 / self.scale);
     }
@@ -1422,6 +1495,7 @@ impl TermWindow {
         if tip_gone {
             self.window.request_redraw();
         }
+        if self.split_capture(&event, app) { return WindowOutcome::Nothing; }
         if self.confirm.is_none() {
             if self.viewer.is_some() && self.viewer_input(&event, app) {
                 return WindowOutcome::Nothing;
@@ -1546,9 +1620,17 @@ impl TermWindow {
                     return WindowOutcome::Nothing;
                 }
                 if event.state == ElementState::Pressed {
+                    if self.split_key(&event.logical_key, app) {
+                        self.swallow_release = Some(event.physical_key);
+                        return WindowOutcome::Nothing;
+                    }
                     let shortcut =
                         match_shortcut(&event.key_without_modifiers(), self.mods, cfg!(target_os = "macos"));
-                    if let Some(action) = shortcut {
+                    if let Some(action) = shortcut.filter(|a| *a != Action::ZoomPane || !self.splits.visible.panes.is_empty()) {
+                        if matches!(action, Action::Split(_) | Action::ZoomPane | Action::CloseTab) {
+                            self.swallow_release = Some(event.physical_key);
+                            if event.repeat { return WindowOutcome::Nothing; }
+                        }
                         return self.run(action, app);
                     }
                     if event.logical_key == Key::Named(NamedKey::Enter) {
@@ -1568,7 +1650,7 @@ impl TermWindow {
                 }
             },
             WindowEvent::Ime(Ime::Commit(text)) => self.send_input(text.into_bytes()),
-            WindowEvent::CursorMoved { position, .. } => return self.on_cursor_moved(position.x, position.y),
+            WindowEvent::CursorMoved { position, .. } => return self.on_cursor_moved(position.x, position.y, app),
             WindowEvent::CursorLeft { .. } => self.set_hover(None),
             WindowEvent::MouseInput { state, button, .. } => return self.on_mouse_input(state, button, app),
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1595,7 +1677,7 @@ impl TermWindow {
                 self.focused = focused;
                 if !focused { self.last_viewed = None; }
                 place_traffic_lights(&self.window);
-                self.tabs.active_item_mut().report_focus(focused);
+                self.sync_terminal_focus();
                 self.window.request_redraw();
             },
             _ => {},
@@ -1605,7 +1687,7 @@ impl TermWindow {
 
     pub fn pane_event(&mut self, id: PaneId, event: PaneEvent, app: &mut AppCtx) -> WindowOutcome {
         let Some(i) = self.tabs.position(|p| p.id() == id) else { return WindowOutcome::Nothing };
-        let active = i == self.tabs.active();
+        let active = i == self.tabs.active() || self.splits.visible.rect(id).is_some();
         // A quiet agent can start after the last output-driven title poll.
         // Use its first hook as a cue to check the foreground process.
         let context = match &event {
@@ -1695,7 +1777,7 @@ impl TermWindow {
                 if self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::RequestedTab { from, .. } if from == id)) {
                     self.cancel_close(app);
                 }
-                if self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::Tab(t) | CloseScope::Team(t) if t == id)) {
+                if self.confirm.as_ref().is_some_and(|c| matches!(c.scope, CloseScope::Tab(t) | CloseScope::Team(t) | CloseScope::Pane(t) if t == id) || matches!(c.scope, CloseScope::Split(..))) {
                     self.confirm = None;
                 }
                 return self.close_tab(i, app);
@@ -1756,7 +1838,7 @@ impl TermWindow {
             },
             PaneEvent::HookAsk { message, detail, always, choices, context, keep, reply } => {
                 let session = context.id;
-                let in_view = claude_picker_visible(self.focused, self.tabs.active() == i, self.needs_you_open() || self.viewer.is_some());
+                let in_view = claude_picker_visible(self.focused, self.tabs.active() == i, !self.terminal_uncovered());
                 log::info!("ask: pane {i} questions {} in_view {in_view} focused {} active {}", choices.len(), self.focused, self.tabs.active());
                 let now = Instant::now();
                 let Some(pane) = self.tabs.get_mut(i) else { return WindowOutcome::Nothing };
@@ -1842,6 +1924,9 @@ impl TermWindow {
     fn run(&mut self, action: Action, app: &mut AppCtx) -> WindowOutcome {
         match action {
             Action::ViewOutput | Action::ViewCommands => self.view_recent(app, action == Action::ViewCommands),
+            Action::Split(_) | Action::PaneFocus(_) | Action::ZoomPane | Action::BalancePanes | Action::DetachPane
+            | Action::Unsplit | Action::SplitTeam | Action::JoinNext | Action::CloseGroup =>
+                return self.pane_action(self.tabs.active_item().id(), action, app),
             Action::NewTab => self.new_tab(app, None),
             Action::NewAgent(provider) => self.new_tab(app, Some(provider)),
             Action::ReopenTab => self.reopen_tab(app),
@@ -1859,10 +1944,10 @@ impl TermWindow {
                     app.updates.check(app.proxy.clone(), true);
                 }
             }
-            Action::NextTab => self.change_tabs(app, Tabs::next),
-            Action::PrevTab => self.change_tabs(app, Tabs::prev),
-            Action::SelectTab(8) => self.change_tabs(app, Tabs::select_last),
-            Action::SelectTab(i) => self.change_tabs(app, |t| t.select(i)),
+            Action::NextTab | Action::PrevTab | Action::SelectTab(_) => {
+                let i = self.tab_step(action);
+                self.change_tabs(app, |t| t.select(i));
+            }
             Action::Copy => self.copy_selection(app),
             Action::Paste if self.find.is_some() => {
                 // Into the find bar, while it is open.
@@ -1957,7 +2042,7 @@ impl TermWindow {
         let Some(pane) = self.tabs.get(i) else { return WindowOutcome::Nothing };
         // A lead: the whole team, or it alone?
         let members = self.teams.members(pane.id());
-        if !members.is_empty() {
+        if !members.is_empty() && self.splits.group(pane.id()).is_none() {
             let lead = pane.id();
             let team = self.tabs.iter().filter(|p| p.id() == lead || members.contains(&p.id()));
             let running = team.filter(|p| !Self::programs(std::iter::once(*p), &app.home).is_empty()).count();
@@ -1970,7 +2055,7 @@ impl TermWindow {
             return self.close_tab(i, app);
         }
         // Show the tab being asked about.
-        let scope = CloseScope::Tab(pane.id());
+        let scope = if self.splits.group(pane.id()).is_some() { CloseScope::Pane(pane.id()) } else { CloseScope::Tab(pane.id()) };
         self.change_tabs(app, |t| t.select(i));
         self.open_card(ConfirmCard { scope, programs });
         WindowOutcome::Nothing
@@ -2171,6 +2256,7 @@ impl TermWindow {
     }
 
     fn open_card(&mut self, card: ConfirmCard) {
+        self.cancel_split_capture();
         self.viewer = None;
         // A press in progress doesn't carry on under the card.
         self.mouse = MouseState { pos: self.mouse.pos, ..MouseState::default() };
@@ -2264,7 +2350,17 @@ impl TermWindow {
                 }
                 outcome
             },
-            CloseScope::Tab(id) => match self.tabs.position(|p| p.id() == id) {
+            CloseScope::Split(first, count) => {
+                let Some(ids) = self.splits.group(first).map(|g| g.ids()).filter(|ids| ids.len() == count) else {
+                    return WindowOutcome::Nothing;
+                };
+                let mut outcome = WindowOutcome::Nothing;
+                for id in ids.into_iter().rev() {
+                    if let Some(i) = self.tabs.position(|p| p.id() == id) { outcome = self.close_tab(i, app); }
+                }
+                outcome
+            }
+            CloseScope::Pane(id) | CloseScope::Tab(id) => match self.tabs.position(|p| p.id() == id) {
                 Some(i) => self.close_tab(i, app),
                 None => WindowOutcome::Nothing,
             },
@@ -2289,8 +2385,15 @@ impl TermWindow {
             }
             self.closed.push(i, tab);
         }
-        if let Some(pane) = self.change_tabs(app, |t| t.remove(i)) {
+        let next = self.tabs.get(i).and_then(|p| self.splits.remove(p.id()));
+        let selected = self.tabs.active() == i;
+        if let Some(pane) = self.change_tabs(app, |t| {
+            let removed = t.remove(i);
+            if selected && let Some(k) = next.and_then(|id| t.position(|p| p.id() == id)) { t.select(k); }
+            removed
+        }) {
             self.forget(pane.id());
+            if next.is_some() { self.layout_panes(); }
         }
         if self.tabs.is_empty() { WindowOutcome::Close } else { WindowOutcome::Nothing }
     }
@@ -2300,10 +2403,13 @@ impl TermWindow {
     fn began_waiting(&mut self, i: usize, started: bool) -> WindowOutcome {
         self.window.request_redraw();
         let Some(pane) = self.tabs.get(i).filter(|_| started) else { return WindowOutcome::Nothing };
-        if !should_notify(self.focused, i == self.tabs.active()) {
+        let visible = (i == self.tabs.active() || self.splits.visible.rect(pane.id()).is_some())
+            && self.terminal_uncovered();
+        if !should_notify(self.focused, visible) {
             return WindowOutcome::Nothing;
         }
-        let title = self.titles.get(&pane.id()).cloned().unwrap_or_else(placeholder_title).to_string();
+        let title = self.splits.title(pane.id(), &self.names, &self.titles,
+                    self.titles.get(&pane.id()).cloned().unwrap_or_else(placeholder_title).to_string());
         let body = pane.status().ask().unwrap_or("Needs you").to_string();
         WindowOutcome::Notify { pane: pane.id(), title, body }
     }
@@ -2325,12 +2431,29 @@ impl TermWindow {
         (!self.tabs.is_empty()).then(|| self.tabs.active_item().id())
     }
 
-    /// Change the tabs, then do what a change of active tab needs: focus
-    /// reports, a fresh title, the OS window title and a redraw.
+    fn terminal_uncovered(&self) -> bool {
+        !self.occluded && self.viewer.is_none() && self.needs_you.is_none() && self.confirm.is_none()
+            && self.tab_search.is_none() && self.history.is_none() && self.popup.is_none() && self.find.is_none()
+    }
+
+    fn report_to(&mut self, next: Option<PaneId>) {
+        if self.reported_focus == next { return; }
+        for (id, focused) in [(self.reported_focus, false), (next, true)] {
+            if let Some(pane) = id.and_then(|id| self.tabs.iter_mut().find(|p| p.id() == id)) {
+                pane.report_focus(focused);
+            }
+        }
+        self.reported_focus = next;
+    }
+
+    fn sync_terminal_focus(&mut self) {
+        self.report_to(self.active_id().filter(|_| self.focused && self.terminal_uncovered()));
+    }
+
     /// The tab in view takes its question back from the needs-you list:
     /// the agent's own picker shows, where anything can be typed.
     fn release_question(&mut self) {
-        if self.focused && !self.needs_you_open() && !self.tabs.is_empty() {
+        if self.focused && self.terminal_uncovered() && !self.tabs.is_empty() {
             let i = self.tabs.active();
             if let Some(pane) = self.tabs.get_mut(i) {
                 if !pane.status().choices().is_empty() {
@@ -2353,17 +2476,19 @@ impl TermWindow {
         // However a tab was gone to, a folded-away member opens its team.
         unfold_for(&mut self.teams, after);
         if before != after {
-            self.viewer = None;
-            self.image_hits.clear();
-            self.release_question();
-            if self.focused {
-                for (id, focused) in [(before, false), (after, true)] {
-                    let Some(pane) = id.and_then(|id| self.tabs.iter_mut().find(|p| p.id() == id)) else { continue };
-                    pane.report_focus(focused);
-                }
+            self.splits.back = None;
+            if let Some(id) = after && let Some(g) = self.splits.group_mut(id) { g.focus = id; }
+            let already_visible = after.is_some_and(|id| self.splits.visible.rect(id).is_some());
+            let was_split = !self.splits.visible.panes.is_empty();
+            if !already_visible && (was_split || after.is_some_and(|id| self.splits.group(id).is_some())) {
+                self.layout_panes();
             }
-            // Nor does a search: it was of that tab's text.
+            self.viewer = None;
+            self.link = None;
+            self.image_hits.clear();
             self.find = None;
+            self.release_question();
+            self.sync_terminal_focus();
             // A drag or selection doesn't carry over to another tab.
             self.mouse = MouseState { pos: self.mouse.pos, ..MouseState::default() };
             if let Some(id) = after {

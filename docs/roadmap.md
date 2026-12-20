@@ -47,8 +47,10 @@ keeps asking (it asks, as an update, since add-on version 4).
 
 ## Rough edges
 
-- Dragging a team lead leaves its members behind. There is no split view
-  of a team's terminals yet.
+- A split tab can hold up to four live terminals with individual headers.
+  Moving the tab to another window moves those panes together. Team
+  membership is window-local, so a team spanning additional tabs can
+  separate when some of its members move to another window.
 
 - The reopen table has no scrolling; the old "Older" card code is unused.
 - Questions with more than four options go to the tab.

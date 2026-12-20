@@ -26,7 +26,7 @@ impl TermWindow {
         let size = self.window.inner_size();
         let frame = self.window.outer_position().ok().map(|at| WindowFrame { x: at.x, y: at.y, w: size.width, h: size.height });
         let teams = self.teams.snapshot(self.pane_ids());
-        WindowSnap { tabs, active: self.tabs.active(), frame, teams }
+        WindowSnap { tabs, active: self.tabs.active(), frame, teams, splits: self.splits.groups.clone() }
     }
 
     /// The text of each tab whose output has changed since `seen` last
@@ -111,6 +111,10 @@ impl TermWindow {
                 self.forget(pane.id());
             }
         self.teams.restore(&snap.teams, &opened);
+        let ids = snap.tabs.iter().zip(&opened).filter_map(|(tab, p)| Some((PaneId(tab.id?), (*p)?))).collect();
+        self.splits.groups.extend(snap.splits.iter().filter_map(|g| g.restored(&ids)));
+        if let Some(g) = self.splits.group_mut(active) { g.focus = active; }
+        self.layout_panes();
         if let Some(i) = self.tabs.position(|p| p.id() == active) {
             self.change_tabs(app, |t| t.select(i));
         }

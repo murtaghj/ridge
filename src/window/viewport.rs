@@ -13,8 +13,7 @@ impl TermWindow {
     pub(super) fn relayout(&mut self) {
         // A resize moves every tab at once: no trailing behind the edge.
         self.slide.settle();
-        let size = self.grid();
-        resize_all(&mut self.tabs, size);
+        self.layout_panes();
         self.window.request_redraw();
     }
 
@@ -24,7 +23,7 @@ impl TermWindow {
             Some(StripHit::Tab(i) | StripHit::Close(i)) => Some(i),
             _ => None,
         };
-        layout_strip_from(width, self.tabs.len(), self.tabs.active(), hovered, Platform::current(), self.extras(), self.strip_first)
+        layout_strip_from(width, self.tabs.len(), self.strip_active(), hovered, Platform::current(), self.extras(), self.strip_first)
     }
 
     // A restore briefly selects every tab. Count only the pane shown to
@@ -41,26 +40,28 @@ impl TermWindow {
         if self.tabs.is_empty() {
             return;
         }
-        if self.focused && !self.occluded {
+        if self.focused && self.terminal_uncovered() {
             self.note_visit();
         }
         if self.find_stale {
             self.find_search(false);
         }
+        let at = self.terminal_origin();
         let (terminal, view) = {
             let pane = self.tabs.active_item();
             let term = pane.term().lock();
             let view = (term.grid().display_offset(), term.screen_lines(), term.columns());
             (build_frame_with_images(term.renderable_content(), &app.theme, &mut self.cache,
-                origin(self.scale), self.focused, Some((&pane.images, view.2))), view)
+                at, self.focused, Some((&pane.images, view.2))), view)
         };
         let mut terminal = terminal;
+        let siblings = self.draw_siblings(app, &mut terminal);
         if let Some(find) = &self.find {
             // Behind the text that matched (cell backgrounds are drawn
             // first, glyphs after every rect).
             use crate::chrome::draw::palette;
             use crate::render::cells::{RectInstance, RectShape};
-            let (m, at) = (self.cache.metrics(), origin(self.scale));
+            let m = self.cache.metrics();
             for (row, first, last, current) in crate::input::find::visible(find, view.0, view.1, view.2) {
                 let colour = if current { palette::found_current() } else { palette::found() };
                 let (x, y) = (at[0] + first as f32 * m.width, at[1] + row as f32 * m.height);
@@ -69,7 +70,7 @@ impl TermWindow {
         }
         if let Some(link) = &self.link {
             let m = self.cache.metrics();
-            let (x, y, w, h) = crate::input::links::underline(link.start, link.end, link.row, (m.width, m.height), origin(self.scale));
+            let (x, y, w, h) = crate::input::links::underline(link.start, link.end, link.row, (m.width, m.height), at);
             terminal.rects.push(crate::render::cells::RectInstance::shaped(x, y, w, h, crate::chrome::draw::palette::close_button(), crate::render::cells::RectShape::Plain, 0.0));
         }
         // By now the renderer has made its layer, so ours go above it.
@@ -87,11 +88,12 @@ impl TermWindow {
             },
             _ => ((0..n).collect(), None),
         };
-        let titles: Vec<TabTitle> = order
+        let mut titles: Vec<TabTitle> = order
             .iter()
             .map(|&i| self.titles.get(&self.tabs.get(i).expect("tab").id()).cloned().unwrap_or_else(placeholder_title))
             .collect();
-        let active = order.iter().position(|&i| i == self.tabs.active()).unwrap_or(0);
+        let representative = self.strip_active();
+        let active = order.iter().position(|&i| i == representative).unwrap_or(0);
         let layout = if dragging.is_some() {
             let width = self.window.inner_size().width as f32 / self.scale;
             let extras = self.extras_for(&order);
@@ -121,14 +123,15 @@ impl TermWindow {
             self.window.request_redraw();
         }
         let all_icons = self.tab_icons(now);
-        let icons: Vec<TabIcon> = order.iter().map(|&i| all_icons[i]).collect();
+        let mut icons: Vec<TabIcon> = order.iter().map(|&i| all_icons[i]).collect();
         self.drawn_icons = all_icons;
         let marks = self.team_marks(&order, &self.drawn_icons);
         let all_context: Vec<Option<u8>> = self.tabs.iter().map(|p| p.status().usage().and_then(|u| u.context_pct)).collect();
-        let context: Vec<Option<u8>> = order.iter().map(|&i| all_context[i]).collect();
+        let mut context: Vec<Option<u8>> = order.iter().map(|&i| all_context[i]).collect();
         let standalone: Vec<_> = order.iter().map(|&i| {
             self.tabs.get(i).and_then(|p| p.status().codex_link()) == Some(crate::agent::status::CodexLink::Standalone)
         }).collect();
+        self.split_titles(&order, &mut titles, &mut icons, &mut context);
         let view = StripView { standalone: &standalone, titles: &titles, active, hovered: self.hover, dragging, icons: &icons, awake: self.board_awake, native_spinners: self.spinners.is_some(), needs_you_open: self.needs_you_open(), context: &context, teams: &marks };
         let mut chrome = Frame::default();
         let mut lifted = Frame::default();
@@ -178,7 +181,7 @@ impl TermWindow {
                 menu.age_wake = None;
                 crate::chrome::draw::draw_updates(page, search.panel, &app.updates, self.scale, &mut self.cache, &mut card);
             } else {
-                menu.age_wake = crate::chrome::draw::draw_tab_search(menu, &search, now, &icons, self.scale, &mut self.cache, &mut card);
+                menu.age_wake = crate::chrome::draw::draw_tab_search(menu, &search, now, &self.drawn_icons, self.scale, &mut self.cache, &mut card);
             }
         }
         if let Some(find) = &self.find {
@@ -216,8 +219,10 @@ impl TermWindow {
         }
         let mut tip = Frame::default();
         if self.viewer.is_none() { self.draw_tip(&layout, dragging.is_some(), now, app, &mut tip); }
-        let presented =
-            self.renderer.render(&[&chrome, &lifted, &terminal, &list, &cards, &card, &tip], self.cache.take_uploads(), app.theme.background);
+        let mut layers = vec![&chrome, &lifted, &terminal];
+        layers.extend(siblings.iter());
+        layers.extend([&list, &cards, &card, &tip]);
+        let presented = self.renderer.render(&layers, self.cache.take_uploads(), app.theme.background);
         // If Metal skipped a frame, the old tab strip is still on screen.
         // Keep the native rings with the glyphs they surround.
         if presented && dragging.is_none() {
