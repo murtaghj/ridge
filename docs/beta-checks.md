@@ -32,6 +32,21 @@ executable while the first tab is running. The existing tab and a new team
 member must both be able to read their own status. A separate copy at a
 different path must be refused.
 
+## Check inline images
+
+Run these from the checkout in a shell tab of the build under test.
+
+```sh
+ridge imgcat --width 60% docs/screenshots/needs-you.png
+ridge image --width 10 - < assets/RidgeAbout.png
+printf 'Output %s\n' {1..40}
+```
+
+Check that the screenshot keeps its proportions and that the logo's
+transparent corners show the terminal background. Scroll up, switch tabs
+and resize the window. The previews should move with the text and stay
+below the tab strip. Opening Needs You should cover the preview.
+
 ## Check teams and shared checkouts
 
 1. In a disposable profile, open a shell and run `ridge tab new --team

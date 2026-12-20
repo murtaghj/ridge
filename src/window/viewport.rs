@@ -48,9 +48,11 @@ impl TermWindow {
             self.find_search(false);
         }
         let (terminal, view) = {
-            let term = self.tabs.active_item().term().lock();
+            let pane = self.tabs.active_item();
+            let term = pane.term().lock();
             let view = (term.grid().display_offset(), term.screen_lines(), term.columns());
-            (build_frame(term.renderable_content(), &app.theme, &mut self.cache, origin(self.scale), self.focused), view)
+            (build_frame_with_images(term.renderable_content(), &app.theme, &mut self.cache,
+                origin(self.scale), self.focused, Some((&pane.images, view.2))), view)
         };
         let mut terminal = terminal;
         if let Some(find) = &self.find {

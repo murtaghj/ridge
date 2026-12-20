@@ -32,6 +32,7 @@ fn a_shell_tab_grant_must_be_an_explicit_launch_option() {
 pub fn run(args: &[String]) -> Option<i32> {
     if allow_shell_tabs_here(args) { return None; }
     match args.first().map(String::as_str) {
+        Some("imgcat" | "image") => Some(crate::images::command(&args[1..])),
         Some("update") if args.len() == 2 && args[1] == "check" => Some(crate::updates::check_cli()),
         Some("update") => {
             eprintln!("usage: ridge update check");

@@ -80,11 +80,19 @@ impl GlyphInstance {
     }
 }
 
-/// Everything to draw for one pane: `rects` first, then `glyphs`.
+/// One visible strip of a preview. Its height is at most one grid row.
+#[derive(Debug)]
+pub struct ImageRow {
+    pub(crate) bitmap: std::sync::Arc<crate::images::Bitmap>,
+    pub(crate) quad: GlyphInstance,
+}
+
+/// Everything to draw for one pane. Overlays are separate, later frames.
 #[derive(Default, Debug)]
 pub struct Frame {
     pub rects: Vec<RectInstance>,
     pub glyphs: Vec<GlyphInstance>,
+    pub images: Vec<ImageRow>,
     /// Drawn only inside this (x, y, w, h, physical px), when set.
     pub clip: Option<[f32; 4]>,
 }
@@ -98,6 +106,17 @@ pub fn build_frame(
     origin: [f32; 2],
     focused: bool,
 ) -> Frame {
+    build_frame_with_images(content, theme, cache, origin, focused, None)
+}
+
+pub(crate) fn build_frame_with_images(
+    content: RenderableContent<'_>,
+    theme: &Theme,
+    cache: &mut GlyphCache,
+    origin: [f32; 2],
+    focused: bool,
+    previews: Option<(&crate::images::Store, usize)>,
+) -> Frame {
     let m = cache.metrics();
     let line = line_thickness(&m);
     let offset = content.display_offset as i32;
@@ -110,6 +129,7 @@ pub fn build_frame(
     let mut backgrounds: Vec<RectInstance> = Vec::new();
     let mut lines: Vec<RectInstance> = Vec::new();
     let mut glyphs: Vec<GlyphInstance> = Vec::new();
+    let mut images = Vec::new();
     let mut rows = 0;
     let mut cursor_is_wide = false;
 
@@ -150,11 +170,41 @@ pub fn build_frame(
             lines.push(rect(x, y + (m.baseline * 0.65).round(), cell_w, line, fg));
         }
 
-        if flags.contains(Flags::HIDDEN) || cell.c == ' ' || cell.c == '\t' {
+        if flags.contains(Flags::HIDDEN) || cell.c == '\t' {
             continue;
         }
+        let mut ch = cell.c;
+        if ch == ' ' {
+            let Some((store, columns)) = previews else { continue };
+            let Some(link) = cell.hyperlink() else { continue };
+            let Some((preview, strip)) = store.lookup(link.uri()) else { continue };
+            match preview.pixels.get() {
+                Some(Some(bitmap)) => {
+                    let available = columns.saturating_sub(indexed.point.column.0) as f32 * m.width;
+                    let [width, height] = preview.size.map(|d| d as f32);
+                    let scale = (m.height / preview.cell_height as f32).min(available / width);
+                    let h = height * scale;
+                    let top = strip as f32 * m.height;
+                    if top < h {
+                        let visible = (h - top).min(m.height);
+                        images.push(ImageRow {
+                            bitmap: bitmap.clone(),
+                            quad: GlyphInstance {
+                                pos: [x, y], size: [width * scale, visible],
+                                uv_pos: [0.0, top / h], uv_size: [1.0, visible / h],
+                                colour: [1.0; 4], kind: 1, _pad: [0; 3],
+                            },
+                        });
+                    }
+                    continue;
+                }
+                _ if strip != 0 => continue,
+                Some(None) => ch = '▧',
+                None => ch = '…',
+            }
+        }
         let key = GlyphKey {
-            ch: cell.c,
+            ch,
             bold: flags.contains(Flags::BOLD),
             italic: flags.contains(Flags::ITALIC),
             zerowidth: cell.zerowidth().map(<[char]>::to_vec).unwrap_or_default(),
@@ -199,7 +249,7 @@ pub fn build_frame(
         }
     }
 
-    Frame { rects, glyphs, clip: None }
+    Frame { rects, glyphs, images, clip: None }
 }
 
 /// Thickness of underlines, strikeouts and thin cursors: about 1 logical px.

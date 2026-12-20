@@ -53,7 +53,7 @@ use crate::render::icons::{SPINNER_FPS, SPINNER_FRAMES};
 use crate::platform::TabSpinners;
 use crate::agent::sessions::{SavedSession, TabSnap, WindowFrame, WindowSnap, frame_reachable, restore_input};
 use crate::procinfo::{TabTitle, display_title, tab_title};
-use crate::render::cells::{Frame, build_frame};
+use crate::render::cells::{Frame, build_frame_with_images};
 use crate::render::glyphs::{GlyphCache, SharedFonts, load_fonts};
 use crate::render::gpu::{GpuContext, Renderer};
 use crate::tabs::Tabs;

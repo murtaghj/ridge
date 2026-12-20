@@ -12,6 +12,7 @@ pub enum Message {
 }
 
 pub const USAGE: &str = "usage:
+  ridge imgcat [--width <size>] <file|->  display an image inline from a file or stdin
   ridge whoami [--json]               show this tab's identity, role and state
   ridge team status [--json]          show explicitly shared teammate states
   ridge checkout status [--json]      count other agents in this working tree

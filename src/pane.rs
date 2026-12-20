@@ -85,6 +85,7 @@ pub struct Pane {
     osc_title: Option<String>,
     /// Bytes read from the PTY so far (counted by the I/O thread).
     output: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) images: crate::images::Store,
     /// What its agent is doing. Lives on the pane so it travels with the
     /// tab between windows.
     status: crate::agent::status::PaneStatus,
@@ -165,8 +166,10 @@ impl Pane {
         let shell_pid = 0;
 
         let output = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let images = crate::images::Store::default();
         #[cfg(unix)]
-        let pty = crate::agent::tap::TappedPty::new(pty, proxy.clone(), output.clone())?;
+        let pty = crate::agent::tap::TappedPty::new(pty, proxy.clone(), output.clone(),
+            crate::images::Stream::new(size.window_size(), images.clone()))?;
         let event_loop = EventLoop::new(term.clone(), proxy, pty, options.drain_on_exit, false)?;
         let sender = event_loop.channel();
         // The I/O thread runs until the child exits or we send Shutdown.
@@ -181,6 +184,7 @@ impl Pane {
             pty: pty_file,
             osc_title: None,
             output,
+            images,
             status: Default::default(),
             carried_name: None,
             last_interaction: None,

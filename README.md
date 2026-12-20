@@ -605,6 +605,7 @@ in the same foreground script, as shown below.
 
 | Command | What happens |
 |---|---|
+| `ridge imgcat --width 60% screenshot.png` | Show an [inline image](#inline-images) in the terminal |
 | `ridge notify "Deploy finished"` | A notification; the tab is marked as needing you, with that text in the needs-you list |
 | `ridge status working` | The tab shows the spinner |
 | `ridge status done` | The tab marks the turn as ended |
@@ -708,6 +709,30 @@ a lead still leaves its members behind.
 Claude Code learns these from a skill (`~/.claude/skills/ridge/`) that
 the add-on installs and `ridge claude uninstall` removes. A skill of the
 same name that you wrote yourself is left alone.
+
+### Inline images
+
+Run this in a Ridge shell to see a screenshot alongside the command that
+produced it. It scrolls with the surrounding output.
+
+```sh
+ridge imgcat --width 60% screenshot.png
+ridge image --width 24 - < logo.webp
+```
+
+`image` is an alias for `imgcat`. Use a filename or `-` for standard input.
+Width accepts columns (`24`), pixels (`640px`), a share of the tab (`60%`)
+or `auto` (the default). Large images shrink to fit. PNG, JPEG, WebP and
+GIF are supported, with the first frame shown for animations. The limits
+are 8 MiB per file, 8192 pixels per side and 16 megapixels.
+
+Other programs can send the single-part
+[iTerm2 inline image sequence](https://iterm2.com/documentation-images.html)
+(`OSC 1337 File` with `inline=1`). The output must reach the terminal.
+If an agent captures command output, run the command in a shell tab.
+Ridge ignores download requests and never fetches a URL or opens a path
+from this sequence. Previews stay in memory, up to 32 images or 24 MiB
+per tab. Older previews expire and saved text history omits the images.
 
 ### Dropping files
 

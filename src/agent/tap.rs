@@ -21,11 +21,11 @@ pub struct TappedPty {
 impl TappedPty {
     /// Wrap `pty`. Notifications go to `proxy` (tagged with the pane);
     /// `count` receives the running total of bytes read.
-    pub fn new(pty: Pty, proxy: EventProxy, count: Arc<AtomicU64>) -> io::Result<TappedPty> {
+    pub(crate) fn new(pty: Pty, proxy: EventProxy, count: Arc<AtomicU64>, images: crate::images::Stream) -> io::Result<TappedPty> {
         // A second handle on the same open file: same non-blocking flag,
         // same data. alacritty_terminal polls `pty`'s handle and reads ours.
         let file = pty.file().try_clone()?;
-        Ok(TappedPty { pty, reader: TapReader { file, scanner: NotifyScanner::default(), count, proxy, found: Vec::new() } })
+        Ok(TappedPty { pty, reader: TapReader { file, scanner: NotifyScanner::default(), count, proxy, found: Vec::new(), images } })
     }
 }
 
@@ -35,6 +35,7 @@ pub struct TapReader {
     count: Arc<AtomicU64>,
     proxy: EventProxy,
     found: Vec<Signal>,
+    images: crate::images::Stream,
 }
 
 impl Read for TapReader {
@@ -51,7 +52,13 @@ impl Read for TapReader {
                 Signal::Notify(text) => PaneEvent::Notify(text),
             });
         }
-        Ok(n)
+        let shown = self.images.filter(buf, n, &self.proxy);
+        if n > 0 && shown == 0 {
+            // The whole chunk was image data. Yield the terminal lock to
+            // the UI. The level-triggered poller resumes us on more data.
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(shown)
     }
 }
 
@@ -89,6 +96,7 @@ impl EventedPty for TappedPty {
 
 impl OnResize for TappedPty {
     fn on_resize(&mut self, size: WindowSize) {
+        self.reader.images.size = size;
         self.pty.on_resize(size);
     }
 }

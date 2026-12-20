@@ -170,6 +170,7 @@ fn main() {
             0.0,
         )],
         glyphs: vec![],
+        images: vec![],
         clip: None,
     };
 

@@ -14,6 +14,8 @@ rust-version = "1.91"
 serde_json = { version = "1", features = ["preserve_order"] }
 alacritty_terminal = "0.26"
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+memchr = "2"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 unicode-width = "0.2"

@@ -6,6 +6,7 @@ pub mod chrome;
 pub mod cli;
 pub mod events;
 pub mod git;
+mod images;
 #[cfg(unix)]
 pub mod hook_server;
 pub mod menu;

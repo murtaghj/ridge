@@ -124,6 +124,9 @@ pub struct Pipelines {
     bind_group: wgpu::BindGroup,
     mask_texture: wgpu::Texture,
     colour_texture: wgpu::Texture,
+    layout: wgpu::BindGroupLayout,
+    preview_sampler: wgpu::Sampler,
+    previews: std::collections::HashMap<u64, wgpu::BindGroup>,
     rects: InstanceBuffer,
     glyphs: InstanceBuffer,
 }
@@ -268,6 +271,14 @@ impl Pipelines {
             rect_pipeline,
             glyph_pipeline,
             globals,
+            layout,
+            previews: Default::default(),
+            preview_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("inline images"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             bind_group,
             mask_texture,
             colour_texture,
@@ -301,6 +312,40 @@ impl Pipelines {
         }
     }
 
+    /// Reuse the colour glyph shader with a separate texture per visible
+    /// image. Only upload when it first enters the viewport. Never evict
+    /// text from the glyph atlas to fit a screenshot.
+    fn prepare_images(&mut self, ctx: &GpuContext, layers: &[&Frame]) {
+        use wgpu::util::DeviceExt;
+        let rows = || layers.iter().flat_map(|layer| &layer.images);
+        self.previews.retain(|id, _| rows().any(|row| row.bitmap.id == *id));
+        for row in rows() {
+            let bitmap = &row.bitmap;
+            self.previews.entry(bitmap.id).or_insert_with(|| {
+                let texture = ctx.device.create_texture_with_data(&ctx.queue, &wgpu::TextureDescriptor {
+                    label: Some("inline image"),
+                    size: wgpu::Extent3d { width: bitmap.width, height: bitmap.height, depth_or_array_layers: 1 },
+                    mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[], texture_binding_view_dimension: None,
+                }, Default::default(), &bitmap.rgba);
+                let mask = self.mask_texture.create_view(&Default::default());
+                let colour = texture.create_view(&Default::default());
+                ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("inline image"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mask) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&colour) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.preview_sampler) },
+                    ],
+                })
+            });
+        }
+    }
+
     /// Record drawing `layers` over `clear` into `view`. Each layer draws its
     /// rects and then its glyphs, so a later layer (a dialog card) covers an
     /// earlier one's text.
@@ -316,7 +361,10 @@ impl Pipelines {
         let globals = Globals { viewport, _pad: [0.0; 2] };
         ctx.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         let rects: Vec<RectInstance> = layers.iter().flat_map(|l| l.rects.iter().copied()).collect();
-        let glyphs: Vec<GlyphInstance> = layers.iter().flat_map(|l| l.glyphs.iter().copied()).collect();
+        self.prepare_images(ctx, layers);
+        let mut glyphs: Vec<GlyphInstance> = layers.iter().flat_map(|l| l.glyphs.iter().copied()).collect();
+        let mut image_at = glyphs.len() as u32;
+        glyphs.extend(layers.iter().flat_map(|l| l.images.iter().map(|row| row.quad)));
         self.rects.write(&ctx.device, &ctx.queue, bytemuck::cast_slice(&rects));
         self.glyphs.write(&ctx.device, &ctx.queue, bytemuck::cast_slice(&glyphs));
 
@@ -344,6 +392,7 @@ impl Pipelines {
                 // Clipped to nothing.
                 rect_at += nr;
                 glyph_at += ng;
+                image_at += layer.images.len() as u32;
                 continue;
             }
             pass.set_scissor_rect(x, y, w, h);
@@ -352,9 +401,20 @@ impl Pipelines {
                 pass.set_vertex_buffer(0, self.rects.buffer.slice(..));
                 pass.draw(0..4, rect_at..rect_at + nr);
             }
-            if ng > 0 {
+            if ng > 0 || !layer.images.is_empty() {
                 pass.set_pipeline(&self.glyph_pipeline);
                 pass.set_vertex_buffer(0, self.glyphs.buffer.slice(..));
+            }
+            if !layer.images.is_empty() {
+                for rows in layer.images.chunk_by(|a, b| a.bitmap.id == b.bitmap.id) {
+                    pass.set_bind_group(0, &self.previews[&rows[0].bitmap.id], &[]);
+                    let end = image_at + rows.len() as u32;
+                    pass.draw(0..4, image_at..end);
+                    image_at = end;
+                }
+                pass.set_bind_group(0, &self.bind_group, &[]);
+            }
+            if ng > 0 {
                 pass.draw(0..4, glyph_at..glyph_at + ng);
             }
             rect_at += nr;
@@ -528,6 +588,34 @@ mod tests {
         let bytes = pipelines.render_offscreen(&ctx, [w, h], layers, Vec::new(), clear).expect("offscreen render");
         assert_eq!(bytes.len(), (w * h * 4) as usize);
         Some(bytes.chunks(4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+    }
+
+    #[test]
+    fn inline_image_respects_alpha_clipping_and_overlays() {
+        use crate::images::Bitmap;
+        use crate::render::cells::ImageRow;
+        let bitmap = Arc::new(Bitmap {
+            id: 1, width: 1, height: 2,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 0],
+        });
+        let images = (0..2).map(|i| ImageRow {
+            bitmap: bitmap.clone(),
+            quad: GlyphInstance {
+                pos: [0., 16. * i as f32], size: [64., 16.],
+                uv_pos: [0., 0.5 * i as f32], uv_size: [1., 0.5],
+                colour: [1.; 4], kind: 1, _pad: [0; 3],
+            },
+        }).collect();
+        let preview = Frame { images, clip: Some([0., 0., 48., 32.]), ..Frame::default() };
+        let mut dialog = shaped(RectShape::Plain, 0.);
+        dialog.size = [8., 32.];
+        let overlay = Frame { rects: vec![dialog], ..Frame::default() };
+        let Some(img) = draw_frames(&[&preview, &overlay], BLACK, W, H) else { return };
+        let at = |x: usize, y: usize| img[y * W as usize + x];
+        assert_eq!(at(4, 3), [255; 4], "dialog covers the image");
+        assert_eq!(at(12, 3), [255, 0, 0, 255]);
+        assert_eq!(at(12, 29), [0, 0, 0, 255], "transparent pixels");
+        assert_eq!(at(52, 3), [0, 0, 0, 255], "outside the pane");
     }
 
     #[test]

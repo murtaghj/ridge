@@ -50,6 +50,28 @@ fn shell_output_reaches_grid() {
 }
 
 #[test]
+fn imgcat_file_and_stdin_leave_only_text_in_history() {
+    let (proxy, _rx) = EventProxy::channel();
+    let args = vec![
+        "-c".into(),
+        r#"echo before && "$1" imgcat --width 20 "$2" && echo middle &&
+           "$1" image --width 20 - < "$2" && echo after; sleep 4"#.into(),
+        "sh".into(), env!("CARGO_BIN_EXE_ridge").into(),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/docs/screenshots/needs-you.png").into(),
+    ];
+    let pane = Pane::spawn(size(80, 30), proxy, Some(("/bin/sh".into(), args)), None).unwrap();
+    assert!(wait_for_text(&pane, "after"), "screen was: {:?}", screen_text(&pane));
+    let dump = pane.text_dump(30).unwrap();
+    assert_eq!(dump.split_whitespace().collect::<Vec<_>>(), ["before", "middle", "after"]);
+    let term = pane.term().lock();
+    let anchors = term.renderable_content().display_iter
+        .filter_map(|c| c.cell.hyperlink())
+        .filter(|link| link.uri().starts_with("ridge-preview:") && link.uri().ends_with("/0"))
+        .count();
+    assert_eq!(anchors, 2);
+}
+
+#[test]
 fn child_sees_ridge_env() {
     let (proxy, _rx) = EventProxy::channel();
     let pane = Pane::spawn(size(80, 24), proxy, sh("printf \"<$TERM_PROGRAM>\"; sleep 1"), None).unwrap();
