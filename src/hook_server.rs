@@ -347,6 +347,14 @@ fn lookup_retries_busy_but_never_retries_a_denial() {
     assert_eq!(calls, 3);
 }
 
+/// Set the timeout before signalling end of request. A fast server may
+/// reply and close as soon as it sees EOF. On macOS, changing the timeout
+/// after that close can fail with EINVAL even with a valid reply queued.
+pub(crate) fn finish_request(stream: &UnixStream, wait: Duration) -> io::Result<()> {
+    stream.set_read_timeout(Some(wait))?;
+    stream.shutdown(std::net::Shutdown::Write)
+}
+
 /// Send one hook report (`ridge hook` does this). Quick to fail: a hook
 /// must never hold its agent up.
 pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
@@ -358,8 +366,7 @@ pub fn send(socket: &Path, pane: &str, json: &str) -> io::Result<()> {
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     stream.write_all(message.as_bytes())?;
     // A one-shot client must remain alive until the server has verified it.
-    stream.shutdown(std::net::Shutdown::Write)?;
-    stream.set_read_timeout(Some(VERDICT_WAIT))?;
+    finish_request(&stream, VERDICT_WAIT)?;
     let mut reply = [0];
     match stream.read(&mut reply)? {
         0 => Ok(()),
@@ -388,8 +395,7 @@ pub fn ask_script(socket: &Path, pane: &str, json: &str, wait: Duration) -> io::
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     stream.write_all(message.as_bytes())?;
     // That's the whole request; now only the answer is to come.
-    stream.shutdown(std::net::Shutdown::Write)?;
-    stream.set_read_timeout(Some(wait))?;
+    finish_request(&stream, wait)?;
     let mut bytes = Vec::new();
     // Never accept a partial reply when the read fails.
     stream.take(MAX_MESSAGE + 1).read_to_end(&mut bytes).map_err(|e| match e.kind() {

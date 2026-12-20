@@ -43,8 +43,11 @@ pub(super) fn send(
     stream.write_all(&meta)?;
     stream.write_all(data)?;
     stream.write_all(second)?;
-    stream.shutdown(std::net::Shutdown::Write)?;
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    crate::hook_server::finish_request(&stream, Duration::from_secs(15))?;
+    read_reply(stream)
+}
+
+fn read_reply(stream: impl Read) -> io::Result<()> {
     let mut reply = String::new();
     stream.take(512).read_to_string(&mut reply)?;
     if reply == "ok\n" {
@@ -97,7 +100,8 @@ fn read_preview(stream: &mut impl Read) -> Result<(Option<Arc<Document>>, bool),
     stream.read_exact(&mut meta).map_err(|_| invalid)?;
     let h: Header = serde_json::from_slice(&meta).map_err(|_| invalid)?;
     if h.kind == Kind::Commands {
-        return if h.bytes == 0 && h.second == 0 {
+        // A bodyless request still ends with EOF, just like a document.
+        return if h.bytes == 0 && h.second == 0 && stream.read(&mut [0]).ok() == Some(0) {
             Ok((None, h.open))
         } else {
             Err(invalid)
@@ -142,4 +146,32 @@ fn read_preview(stream: &mut impl Read) -> Result<(Option<Arc<Document>>, bool),
         Document::text(kind, title, source)?
     };
     Ok((Some(Arc::new(doc)), h.open))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_reply_survives_server_close_before_client_reads() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let header = Header {
+            kind: Kind::Commands,
+            title: String::new(),
+            bytes: 0,
+            second: 0,
+            open: true,
+        };
+        let body = serde_json::to_vec(&header).unwrap();
+        let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        client.write_all(&frame).unwrap();
+        crate::hook_server::finish_request(&client, Duration::from_secs(1)).unwrap();
+        assert!(matches!(read_preview(&mut server), Ok((None, true))));
+        assert!(Reply::new(server).send("ok"));
+        read_reply(client).unwrap();
+
+        frame.push(0);
+        assert!(read_preview(&mut &frame[..]).is_err());
+    }
 }
